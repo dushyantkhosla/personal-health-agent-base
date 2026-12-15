@@ -1,0 +1,100 @@
+services:
+  agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agent-blueprint:base
+    container_name: agent-blueprint-pha
+    init: true
+    restart: unless-stopped
+    ports:
+      # Host port is configurable via PORT (default 3001); the server always listens on 3000 inside.
+      - "${PORT:-3001}:3000"
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 3000
+      PUBLIC_URL: http://localhost:${PORT:-3001}
+      WORKSPACE_DIR: /workspace
+      DATA_DIR: /data
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-dev-token-change-me}
+      AGENT_NAME: ${AGENT_NAME:-Personal Health Agent}
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-}
+      MODEL_ID: ${MODEL_ID:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      # Allowlisted public reference domains for constrained health research tools.
+      HEALTH_RESEARCH_DOMAINS: ${HEALTH_RESEARCH_DOMAINS:-nhs.uk,cdc.gov,wikipedia.org}
+      # Internal data-science runner (pandas/numpy/scipy/statsmodels/scikit-learn).
+      DATA_SCIENCE_RUNNER_URL: http://data-science-runner:8000
+      DATA_SCIENCE_RUNNER_TOKEN: ${DATA_SCIENCE_RUNNER_TOKEN:-dev-runner-token-change-me}
+    networks:
+      - default
+      - data_science
+    depends_on:
+      data-science-runner:
+        condition: service_healthy
+    volumes:
+      - ./workspace/soul.md:/workspace/soul.md:ro
+      - ./workspace/health:/workspace/health:ro
+      - ./workspace/health-data:/workspace/health-data:ro
+      - ./workspace/skills:/workspace/skills
+      - ./workspace/bin:/workspace/bin
+      - ./workspace/extensions:/workspace/extensions
+      - ./workspace/artifacts:/workspace/artifacts
+      # Persistent Pi Durable SQLite database + state. Single container owns this volume.
+      - agent_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Isolated real-CPython runner for the Data Science specialist. Not published
+  # to the host; attached only to the internal data_science network (no internet).
+  data-science-runner:
+    build:
+      context: .
+      dockerfile: data-science-runner/Dockerfile
+    image: agent-blueprint:data-science
+    container_name: agent-blueprint-ds-runner
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    environment:
+      DATA_SCIENCE_RUNNER_TOKEN: ${DATA_SCIENCE_RUNNER_TOKEN:-dev-runner-token-change-me}
+      HOME: /tmp
+    volumes:
+      - ./workspace/health-data:/workspace/health-data:ro
+    networks:
+      - data_science
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; raise SystemExit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+networks:
+  data_science:
+    internal: true
+
+volumes:
+  agent_data:

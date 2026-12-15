@@ -1,0 +1,41 @@
+# env — never commit real tokens/keys; .env.example is the committed template
+.env
+.env.*
+!.env.example
+app/node_modules
+app/.svelte-kit
+app/build
+workspace/artifacts/*
+!workspace/artifacts/.gitkeep
+# health-data: synthetic demo files are tracked; any real/personal files added here are ignored by default
+workspace/health-data/*
+!workspace/health-data/README.md
+!workspace/health-data/daily-wearables.csv
+!workspace/health-data/labs.csv
+# personal data — user memory, conversations, health reports, telemetry (all local-only)
+# Pi Durable memory lives in /data/*.sqlite (Docker volume `agent_data`, never in repo).
+# Generated reports/proposals/telemetry live in workspace/artifacts/ (ignored above).
+# Explicitly also ignore any exported memory/profile dumps if ever written to repo:
+**/memory*.json
+**/profile*.json
+**/history*.sqlite*
+workspace/memory/
+workspace/profiles/
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.tgz
+agent-data-*.tgz
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+# editors
+.idea/
+.vscode/
+# logs / os
+*.log
+.DS_Store
