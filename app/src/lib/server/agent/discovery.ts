@@ -20,16 +20,20 @@ export async function discoverWorkspace(workspaceDir: string): Promise<Workspace
 
 async function discoverSkills(skillsDir: string): Promise<DiscoveredSkill[]> {
   const entries = await readdir(skillsDir, { withFileTypes: true }).catch(() => []);
-  const skills: DiscoveredSkill[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-    const path = join(skillsDir, entry.name, 'SKILL.md');
-    const body = await readFile(path, 'utf8').catch(() => undefined);
-    if (body === undefined) continue;
-    const { name, description } = parseFrontmatter(body, entry.name);
-    skills.push({ name, description, path });
-  }
-  return skills.sort((a, b) => a.name.localeCompare(b.name));
+  const skills = await Promise.all(
+    entries
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+      .map(async (entry) => {
+        const path = join(skillsDir, entry.name, 'SKILL.md');
+        const body = await readFile(path, 'utf8').catch(() => undefined);
+        if (body === undefined) return undefined;
+        const { name, description } = parseFrontmatter(body, entry.name);
+        return { name, description, path };
+      })
+  );
+  return skills
+    .filter((skill): skill is DiscoveredSkill => skill !== undefined)
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Parse only YAML frontmatter name/description; the body stays progressive disclosure. */
@@ -55,18 +59,20 @@ function parseFrontmatter(markdown: string, fallbackName: string): { name: strin
 
 async function discoverScripts(binDir: string): Promise<string[]> {
   const entries = await readdir(binDir, { withFileTypes: true }).catch(() => []);
-  const scripts: string[] = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.') || (!entry.isFile() && !entry.isSymbolicLink())) continue;
-    const path = join(binDir, entry.name);
-    try {
-      await access(path, constants.X_OK);
-      scripts.push(path);
-    } catch {
-      // Not executable.
-    }
-  }
-  return scripts.sort();
+  const scripts = await Promise.all(
+    entries
+      .filter((entry) => !entry.name.startsWith('.') && (entry.isFile() || entry.isSymbolicLink()))
+      .map(async (entry) => {
+        const path = join(binDir, entry.name);
+        try {
+          await access(path, constants.X_OK);
+          return path;
+        } catch {
+          return undefined;
+        }
+      })
+  );
+  return scripts.filter((path): path is string => path !== undefined).sort();
 }
 
 export function renderDiscovery({ skills, scripts }: WorkspaceDiscovery): string | undefined {

@@ -47,6 +47,18 @@ let harnessRef: Harness | undefined;
 let runtimePromise: Promise<AgentRuntime> | undefined;
 let shutdownPromise: Promise<void> | undefined;
 
+/** Share one workspace scan across the soul/discovery sections of a single prompt preparation. */
+const turnDiscovery = new WeakMap<object, ReturnType<typeof discoverWorkspace>>();
+
+function discoverWorkspaceForTurn(input: object) {
+  let discovery = turnDiscovery.get(input);
+  if (!discovery) {
+    discovery = discoverWorkspace(WORKSPACE_DIR);
+    turnDiscovery.set(input, discovery);
+  }
+  return discovery;
+}
+
 function ensureBinOnPath(workspaceDir: string): string {
   const binDir = join(workspaceDir, 'bin');
   const current = process.env.PATH ?? '';
@@ -101,12 +113,22 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     }
   });
 
+  // Keep the orchestrator-only soul section separate so specialist children can remove
+  // just this extension without losing discovery, current_state, or core tools.
+  const soulExtension = defineExtension({
+    name: 'agent-soul',
+    sections: [
+      // Re-rendered before every request, so edits/new skills survive compaction and new conversations.
+      section('soul', async (input) => (await discoverWorkspaceForTurn(input)).soul.trim() || undefined)
+    ]
+  });
+
   const coreExtension = defineExtension({
     name: 'agent-core',
     sections: [
-      // Re-rendered before every request, so edits/new skills survive compaction and new conversations.
-      section('soul', async () => (await discoverWorkspace(WORKSPACE_DIR)).soul.trim() || undefined),
-      section('available_tools_and_skills', async () => renderDiscovery(await discoverWorkspace(WORKSPACE_DIR))),
+      section('available_tools_and_skills', async (input) =>
+        renderDiscovery(await discoverWorkspaceForTurn(input))
+      ),
       section('current_state', async (input, context) =>
         renderMemory(await input.read.snapshot(MemoryDoc, context))
       )
@@ -121,6 +143,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   });
 
   registry.install(CodingTools);
+  registry.install(soulExtension);
   registry.install(coreExtension);
   const loadedExtensions = await loadWorkspaceExtensions(registry, WORKSPACE_DIR);
   for (const error of loadedExtensions.errors) console.error(`[agent] workspace extension failed: ${error}`);

@@ -36,14 +36,22 @@ export function renderMemory(state: Readonly<MemoryState> | undefined): string |
 
 /* Tier 2: SQLite FTS5 index over the immutable Tier 1 entries() log. */
 
-let historyDb: DatabaseSync | undefined;
+type HistoryStatements = {
+  selectMax: ReturnType<DatabaseSync['prepare']>;
+  insertMeta: ReturnType<DatabaseSync['prepare']>;
+  insertFts: ReturnType<DatabaseSync['prepare']>;
+};
+
+type HistoryDb = { db: DatabaseSync; statements: HistoryStatements };
+
+let historyDb: HistoryDb | undefined;
 let historyDbPath: string | undefined;
 
-function getHistoryDb(dataDir: string): DatabaseSync {
+function getHistoryDb(dataDir: string): HistoryDb {
   mkdirSync(dataDir, { recursive: true });
   const path = join(dataDir, 'history.sqlite');
   if (historyDb && historyDbPath === path) return historyDb;
-  historyDb?.close();
+  historyDb?.db.close();
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
@@ -56,9 +64,18 @@ function getHistoryDb(dataDir: string): DatabaseSync {
       role UNINDEXED, timestamp UNINDEXED, tokenize = 'porter unicode61'
     );
   `);
-  historyDb = db;
+  historyDb = {
+    db,
+    statements: {
+      selectMax: db.prepare('SELECT MAX(entry_id) AS max FROM indexed_entries WHERE conversation_id = ?'),
+      insertMeta: db.prepare('INSERT OR IGNORE INTO indexed_entries (conversation_id, entry_id) VALUES (?, ?)'),
+      insertFts: db.prepare(
+        'INSERT INTO history_fts (content, conversation_id, entry_id, role, timestamp) VALUES (?, ?, ?, ?, ?)'
+      )
+    }
+  };
   historyDbPath = path;
-  return db;
+  return historyDb;
 }
 
 function contentText(content: unknown): string {
@@ -85,29 +102,41 @@ function entryDocument(entry: EntryRecord): { text: string; role: string; timest
   return { text, role: message.role, timestamp: typeof ts === 'number' ? ts : 0 };
 }
 
-async function allConversations(harness: Harness, context: Context): Promise<ConversationRecord[]> {
-  const records: ConversationRecord[] = [];
-  let cursor: Cursor | undefined;
-  for (;;) {
-    const page = await harness.commit((tx) => tx.scanConversations({ order: 'ascending' }, 256, cursor), context);
-    records.push(...page.items);
-    if (!page.next) break;
-    cursor = page.next;
-  }
-  return records;
+async function latestConversationEntries(
+  harness: Harness,
+  context: Context
+): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>> {
+  // The Session caches each conversation's newest visible entry ID and updates it on every commit,
+  // so unchanged conversations cost no history reads here.
+  return harness.commit(async (tx) => {
+    const conversations: Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }> = [];
+    let cursor: Cursor | undefined;
+    for (;;) {
+      const page = await tx.scanConversations({ order: 'ascending' }, 256, cursor);
+      for (const record of page.items) {
+        conversations.push({ id: record.id, latest: await tx.latestEntryId(record.id) });
+      }
+      if (!page.next) break;
+      cursor = page.next;
+    }
+    return conversations;
+  }, context);
 }
 
 /** Copy new immutable entries into the FTS index (separate SQLite file). */
-async function indexNewEntries(harness: Harness, db: DatabaseSync, context: Context): Promise<void> {
-  const selectMax = db.prepare('SELECT MAX(entry_id) AS max FROM indexed_entries WHERE conversation_id = ?');
-  const insertMeta = db.prepare('INSERT OR IGNORE INTO indexed_entries (conversation_id, entry_id) VALUES (?, ?)');
-  const insertFts = db.prepare(
-    'INSERT INTO history_fts (content, conversation_id, entry_id, role, timestamp) VALUES (?, ?, ?, ?, ?)'
-  );
-  for (const record of await allConversations(harness, context)) {
-    const row = selectMax.get(record.id) as { max: number | null } | undefined;
-    const minEntryId = row?.max != null ? ((row.max + 1) as EntryId) : undefined;
-    const conversation = await harness.conversation(record.id, context);
+async function indexNewEntries(
+  harness: Harness,
+  db: DatabaseSync,
+  statements: HistoryStatements,
+  context: Context
+): Promise<void> {
+  for (const { id, latest } of await latestConversationEntries(harness, context)) {
+    if (latest === undefined) continue;
+    const row = statements.selectMax.get(id) as { max: number | null } | undefined;
+    const indexedMax = row?.max;
+    if (indexedMax != null && latest <= indexedMax) continue;
+    const minEntryId = indexedMax != null ? ((indexedMax + 1) as EntryId) : undefined;
+    const conversation = await harness.conversation(id, context);
     if (!conversation) continue;
     let cursor: Cursor | undefined;
     for (;;) {
@@ -121,10 +150,10 @@ async function indexNewEntries(harness: Harness, db: DatabaseSync, context: Cont
         db.exec('BEGIN');
         try {
           for (const entry of page.items) {
-            const inserted = insertMeta.run(record.id, entry.id);
+            const inserted = statements.insertMeta.run(id, entry.id);
             if (Number(inserted.changes) === 0) continue;
             const doc = entryDocument(entry);
-            if (doc) insertFts.run(doc.text, record.id, entry.id, doc.role, doc.timestamp);
+            if (doc) statements.insertFts.run(doc.text, id, entry.id, doc.role, doc.timestamp);
           }
           db.exec('COMMIT');
         } catch (error) {
@@ -159,8 +188,8 @@ export async function searchHistory(
     sinceMs = parsed;
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
-  const db = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, context);
+  const { db, statements } = getHistoryDb(dataDir);
+  await indexNewEntries(harness, db, statements, context);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet

@@ -9,6 +9,8 @@ import type { AgentRuntime } from './agent/harness';
 
 type ChatMessage = { role?: string; content?: unknown; timestamp?: number };
 
+const TITLE_PAGE_SIZE = 10;
+
 export type ConversationSummary = {
   id: ConversationId;
   title: string;
@@ -61,13 +63,18 @@ export async function listConversations(runtime: AgentRuntime): Promise<Conversa
       const conversation = await runtime.harness.conversation(record.id, BACKGROUND_CONTEXT);
       if (!conversation) continue;
       const [firstPage, lastPage] = await Promise.all([
-        conversation.entries({ order: 'ascending' }, 100, undefined, BACKGROUND_CONTEXT),
+        conversation.entries({ order: 'ascending' }, TITLE_PAGE_SIZE, undefined, BACKGROUND_CONTEXT),
         conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)
       ]);
-      const summariesTitle = deriveTitle(firstPage.items);
+      let title = deriveTitle(firstPage.items);
+      if (title === undefined && firstPage.next) {
+        // Rare fallback for histories whose first user message is not near the beginning.
+        const broaderPage = await conversation.entries({ order: 'ascending' }, 100, undefined, BACKGROUND_CONTEXT);
+        title = deriveTitle(broaderPage.items);
+      }
       summaries.push({
         id: record.id,
-        title: summariesTitle,
+        title: title ?? 'New conversation',
         updatedAt: lastPage.items[0]?.model?.[0]?.timestamp ?? 0,
         parentId: record.parent?.conversationId
       });
@@ -79,14 +86,14 @@ export async function listConversations(runtime: AgentRuntime): Promise<Conversa
   return summaries.sort((a, b) => b.updatedAt - a.updatedAt || b.id - a.id);
 }
 
-function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>): string {
+function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>): string | undefined {
   for (const entry of entries) {
     const message = entry.model?.[0];
     if (message?.role !== 'user') continue;
     const text = messageText(message).replace(/\s+/g, ' ').trim();
     if (text) return text.length > 80 ? `${text.slice(0, 77)}…` : text;
   }
-  return 'New conversation';
+  return undefined;
 }
 
 export async function forkAgentConversation(

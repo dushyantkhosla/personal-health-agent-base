@@ -4,6 +4,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     --background: 0 0% 100%;
     --foreground: 222.2 84% 4.9%;
     --card: 0 0% 100%;
@@ -27,6 +28,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: 222.2 84% 4.9%;
     --foreground: 210 40% 98%;
     --card: 222.2 84% 4.9%;
@@ -91,7 +93,7 @@
   @apply my-0.5;
 }
 .markdown a {
-  @apply text-blue-600 underline underline-offset-2;
+  @apply text-blue-600 underline underline-offset-2 dark:text-blue-400;
 }
 .markdown code {
   @apply rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em];

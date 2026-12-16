@@ -1,35 +1,67 @@
 <script lang="ts">
   import { LoaderCircle, TriangleAlert } from '@lucide/svelte';
-  import { validateVegaLiteSpec } from '$lib/charts';
+  import {
+    chartTitle,
+    validateVegaLiteSchema,
+    validateVegaLiteShape,
+    type ChartValidation
+  } from '$lib/charts';
   import { cn } from '$lib/utils';
 
   let {
     spec,
     class: className = '',
-    source
-  }: { spec: unknown; class?: string; source?: string } = $props();
+    source,
+    dark = false
+  }: { spec: unknown; class?: string; source?: string; dark?: boolean } = $props();
+
+  const DARK_CHART_CONFIG = {
+    background: 'transparent',
+    title: { color: '#f8fafc' },
+    axis: {
+      labelColor: '#cbd5e1',
+      titleColor: '#e2e8f0',
+      gridColor: '#334155',
+      domainColor: '#64748b',
+      tickColor: '#64748b'
+    },
+    legend: { labelColor: '#cbd5e1', titleColor: '#e2e8f0' },
+    view: { stroke: 'transparent' }
+  };
 
   let container: HTMLDivElement | undefined = $state();
   let loading = $state(true);
   let renderError = $state('');
+  let schemaValidation = $state<ChartValidation | null>(null);
 
-  const validation = $derived(validateVegaLiteSpec(spec));
-  const title = $derived.by(() => {
-    if (!spec || typeof spec !== 'object') return 'Chart';
-    const raw = (spec as { title?: unknown }).title;
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
-    if (raw && typeof raw === 'object' && 'text' in raw) {
-      const text = (raw as { text?: unknown }).text;
-      if (typeof text === 'string' && text.trim()) return text.trim();
-    }
-    return 'Chart';
+  const shape = $derived(validateVegaLiteShape(spec));
+  const title = $derived(chartTitle(spec));
+  const rejection = $derived.by(() => {
+    if (!shape.valid) return shape.error;
+    if (schemaValidation && !schemaValidation.valid) return schemaValidation.error;
+    return '';
+  });
+
+  // Validate against the full Vega-Lite schema lazily, only when a chart is actually rendered.
+  $effect(() => {
+    const current = shape;
+    let cancelled = false;
+    schemaValidation = null;
+    if (!current.valid) return;
+    void validateVegaLiteSchema(current.spec).then((result) => {
+      if (!cancelled) schemaValidation = result;
+    });
+    return () => {
+      cancelled = true;
+    };
   });
 
   $effect(() => {
-    const current = validation;
+    const current = schemaValidation;
     const node = container;
-    if (!current.valid) {
-      loading = false;
+    const isDark = dark;
+    if (!current || !current.valid) {
+      loading = !current;
       renderError = '';
       if (node) node.innerHTML = '';
       return;
@@ -50,7 +82,8 @@
           actions: false,
           renderer: 'svg',
           ast: true,
-          tooltip: true
+          tooltip: true,
+          ...(isDark ? { config: DARK_CHART_CONFIG } : {})
         });
         if (cancelled) {
           result.finalize?.();
@@ -85,10 +118,10 @@
     </span>
   </div>
 
-  {#if !validation.valid}
+  {#if rejection}
     <div class="flex items-start gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
       <TriangleAlert class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-      <span class="min-w-0 break-words">Chart spec rejected: {validation.error}</span>
+      <span class="min-w-0 break-words">Chart spec rejected: {rejection}</span>
     </div>
   {:else}
     {#if loading}

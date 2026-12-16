@@ -11,16 +11,26 @@
     LoaderCircle,
     LogOut,
     Menu,
+    Monitor,
+    Moon,
     Plus,
     RefreshCw,
     Send,
     Sparkles,
     Square,
+    Sun,
     User
   } from '@lucide/svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
   import { chartFromDetails, extractVegaLiteSpecs } from '$lib/charts';
+  import {
+    THEME_STORAGE_KEY,
+    applyTheme,
+    parseThemeMode,
+    resolveTheme,
+    type ThemeMode
+  } from '$lib/theme';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import { Dialog } from '$lib/components/ui/dialog';
@@ -43,22 +53,12 @@
     ConversationView,
     EntryRecord,
     MemoryItem,
-    Message,
-    TraceEntry
+    Message
   } from '$lib/types';
 
   type LiveState = {
     run?: unknown;
     generation?: { attempt?: number; message?: Message; retry?: { error?: string; at?: number } };
-    tools?: Array<{
-      callId: string;
-      name: string;
-      status: string;
-      output?: string;
-      droppedBytes?: number;
-      details?: unknown;
-    }>;
-    nestedTools?: Array<{ callId: string; name: string; status: string }>;
     compactions?: Array<{ trigger: string; attempt: number; blocking?: boolean }>;
     compactionFailure?: { trigger: string; error: string };
     runFailure?: { reason: string; detail?: string };
@@ -69,6 +69,32 @@
     mode: 'steer' | 'followUp' | 'write';
     content?: unknown;
   };
+
+  const SUGGESTIONS = [
+    {
+      title: 'Analyze my sleep last week',
+      description: 'Data Science → Health Expert + Coach',
+      prompt: 'I want to understand my sleep data last week and know how I can improve my sleep.'
+    },
+    {
+      title: 'Interpret my trends',
+      description: 'Computed findings with cautious interpretation',
+      prompt:
+        'What does my HRV and resting heart rate trend over the past three weeks suggest, and what should I ask my doctor?'
+    },
+    {
+      title: 'Build a coaching plan',
+      description: 'Goals, habits, and progress tracking',
+      prompt:
+        'Help me set a realistic sleep and activity goal for the next two weeks and track my progress.'
+    },
+    {
+      title: 'Assess a symptom question',
+      description: 'Red-flag screening and clinician questions',
+      prompt:
+        'I have had a mild headache for two days. What symptoms should prompt me to seek urgent care?'
+    }
+  ] as const;
 
   let conversations = $state<ConversationSummary[]>([]);
   let selectedId = $state<number | null>(null);
@@ -86,21 +112,20 @@
   let artifactsOpen = $state(false);
   let artifactsLoading = $state(false);
   let memoryOpen = $state(false);
-  let traceOpen = $state(false);
-  let traceLoading = $state(false);
-  let traceTitle = $state('Specialist trace');
-  let traceEntries = $state<TraceEntry[]>([]);
+  let themeMode = $state<ThemeMode>('system');
+  let systemPrefersDark = $state(false);
 
   let eventSource: EventSource | null = null;
   let messagesEl: HTMLDivElement | undefined = $state();
   let wasBusy = false;
 
+  const resolvedTheme = $derived(resolveTheme(themeMode, systemPrefersDark));
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
   const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
   const liveMessage = $derived((live.generation?.message ?? null) as Message | null);
-  const liveTools = $derived(Array.isArray(live.tools) ? live.tools : []);
+  const liveText = $derived(messageText(liveMessage ?? undefined));
   const compactions = $derived(Array.isArray(live.compactions) ? live.compactions : []);
   const compactionFailure = $derived(live.compactionFailure ?? null);
   const runFailure = $derived(live.runFailure ?? null);
@@ -109,16 +134,29 @@
       ? ((view!.docs['pi.inbox'].items as InboxItem[]) ?? [])
       : []
   );
-  const visibleEntries = $derived(entries.filter((entry) => entry.kind !== 'pi.system'));
+  const visibleEntries = $derived(
+    entries.filter((entry) => {
+      if (entry.kind === 'pi.system') return false;
+      const message = entry.model?.[0];
+      if (message?.role === 'toolResult') return Boolean(chartFromDetails(message.details));
+      if (message?.role === 'assistant') {
+        return Boolean(messageText(message) || message.errorMessage);
+      }
+      return true;
+    })
+  );
 
   $effect(() => {
     // Track streaming updates and keep the message pane pinned to the bottom.
     view?.entries.length;
-    liveMessage;
-    liveTools.length;
+    liveText;
     tick().then(() => {
       if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
     });
+  });
+
+  $effect(() => {
+    applyTheme(resolvedTheme);
   });
 
   $effect(() => {
@@ -133,9 +171,28 @@
   });
 
   onMount(() => {
+    themeMode = parseThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    systemPrefersDark = media.matches;
+    const onSystemThemeChange = (event: MediaQueryListEvent) => {
+      systemPrefersDark = event.matches;
+    };
+    media.addEventListener('change', onSystemThemeChange);
     void bootstrap();
-    return () => closeStream();
+    return () => {
+      media.removeEventListener('change', onSystemThemeChange);
+      closeStream();
+    };
   });
+
+  function setThemeMode(mode: ThemeMode) {
+    themeMode = mode;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {
+      // Theme still applies for this session.
+    }
+  }
 
   async function bootstrap() {
     await Promise.all([loadHealth(), refreshConversations(), refreshMemory()]);
@@ -197,22 +254,16 @@
     const source = new EventSource(`/api/conversations/${id}/stream`);
     eventSource = source;
 
-    source.addEventListener('snapshot', (event) => {
+    const onViewEvent = (event: Event) => {
       if (selectedId !== id) return;
       const payload = parseEvent(event);
       if (payload?.value) {
         view = payload.value as ConversationView;
         streamError = '';
       }
-    });
-    source.addEventListener('update', (event) => {
-      if (selectedId !== id) return;
-      const payload = parseEvent(event);
-      if (payload?.value) {
-        view = payload.value as ConversationView;
-        streamError = '';
-      }
-    });
+    };
+    source.addEventListener('snapshot', onViewEvent);
+    source.addEventListener('update', onViewEvent);
     source.addEventListener('stream_error', (event) => {
       const payload = parseEvent(event);
       streamError = payload?.error ?? 'Stream error';
@@ -285,7 +336,6 @@
         })
       });
       draft = '';
-      setTimeout(() => void refreshConversations(), 800);
     } catch (error) {
       errorMessage = errorText(error);
     } finally {
@@ -371,28 +421,6 @@
       .trim();
   }
 
-  function messageThinking(message: Message | undefined): string {
-    return blocks(message)
-      .filter((block) => block.type === 'thinking')
-      .map((block) => block.thinking ?? '')
-      .join('\n')
-      .trim();
-  }
-
-  function toolCalls(message: Message | undefined): ContentBlock[] {
-    return blocks(message).filter((block) => block.type === 'toolCall');
-  }
-
-  function briefArgs(value: unknown): string {
-    if (value === undefined) return '';
-    try {
-      const text = JSON.stringify(value);
-      return text.length > 140 ? `${text.slice(0, 137)}…` : text;
-    } catch {
-      return '';
-    }
-  }
-
   function inboxText(item: InboxItem): string {
     const content = item.content;
     if (typeof content === 'string') return content;
@@ -402,52 +430,6 @@
         .join(' ');
     }
     return typeof content === 'object' && content !== null ? JSON.stringify(content) : '';
-  }
-
-  function toolResultText(message: Message | undefined): string {
-    return messageText(message) || (message ? JSON.stringify(message) : '');
-  }
-
-  function formatDetails(details: unknown): string {
-    if (details === undefined) return '';
-    try {
-      return JSON.stringify(details, null, 2);
-    } catch {
-      return String(details);
-    }
-  }
-
-  function childIdOf(details: unknown): number | null {
-    if (!details || typeof details !== 'object' || !('childConversationId' in details)) return null;
-    const id = Number((details as { childConversationId?: unknown }).childConversationId);
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-  }
-
-  function specialistLabel(details: unknown): string | null {
-    if (!details || typeof details !== 'object') return null;
-    const value = (details as { specialistName?: unknown; specialist?: unknown }).specialistName ??
-      (details as { specialist?: unknown }).specialist;
-    return typeof value === 'string' ? value : null;
-  }
-
-  function inspectChild(details: unknown, fallbackLabel: string) {
-    const id = childIdOf(details);
-    if (id) void openTrace(id, specialistLabel(details) ?? fallbackLabel);
-  }
-
-  async function openTrace(childId: number, label: string) {
-    traceTitle = `Specialist trace · ${label} · child conversation ${childId}`;
-    traceEntries = [];
-    traceLoading = true;
-    traceOpen = true;
-    try {
-      const data = await api<{ entries: TraceEntry[] }>(`/api/conversations/${childId}/trace`);
-      traceEntries = data.entries;
-    } catch (error) {
-      errorMessage = errorText(error);
-    } finally {
-      traceLoading = false;
-    }
   }
 </script>
 
@@ -542,18 +524,10 @@
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
   {@const text = messageText(message)}
-  {@const thinking = messageThinking(message)}
-  {@const calls = toolCalls(message)}
   {@const charts = !streaming ? extractVegaLiteSpecs(text) : []}
   <div class="min-w-0 space-y-2">
-    {#if thinking}
-      <details class="rounded-lg border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-        <summary class="cursor-pointer select-none font-medium">Reasoning</summary>
-        <div class="mt-2 whitespace-pre-wrap font-mono text-[11px] leading-relaxed">{thinking}</div>
-      </details>
-    {/if}
     {#if text}
-      <div class={cn('prose prose-sm max-w-none dark:prose-invert', streaming && 'opacity-95')}>
+      <div class={streaming ? 'opacity-95' : undefined}>
         <Markdown content={text} />
       </div>
     {/if}
@@ -561,24 +535,12 @@
       <div class="mt-3 space-y-3">
         {#each charts as chart, index (index)}
           {#if chart.valid && chart.spec}
-            <VegaLiteChart spec={chart.spec} />
+            <VegaLiteChart spec={chart.spec} dark={resolvedTheme === 'dark'} />
           {:else}
             <div class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               Chart spec rejected: {chart.error}
             </div>
           {/if}
-        {/each}
-      </div>
-    {/if}
-    {#if calls.length > 0}
-      <div class="flex flex-wrap gap-1.5">
-        {#each calls as call, index (index)}
-          <div class="max-w-full rounded-md border bg-muted/50 px-2 py-1 font-mono text-[11px]">
-            <span class="font-semibold">{call.name}</span>
-            {#if call.arguments !== undefined}
-              <span class="text-muted-foreground"> {briefArgs(call.arguments)}</span>
-            {/if}
-          </div>
         {/each}
       </div>
     {/if}
@@ -590,7 +552,7 @@
         <LoaderCircle class="h-3 w-3 animate-spin" /> Streaming…
       </div>
     {/if}
-    {#if !text && !thinking && calls.length === 0 && !streaming}
+    {#if !text && !message.errorMessage && !streaming}
       <p class="text-xs italic text-muted-foreground">(empty response)</p>
     {/if}
   </div>
@@ -630,51 +592,21 @@
     </div>
   {:else if message?.role === 'toolResult'}
     {@const toolChart = chartFromDetails(message.details)}
-    <div class="ml-9 max-w-[88%] space-y-2">
-      <details class={cn('rounded-lg border bg-muted/30 px-3 py-2 text-xs', message.isError && 'border-destructive/40 bg-destructive/5')}>
-        <summary class="flex cursor-pointer select-none items-center gap-2 font-mono text-[11px] text-muted-foreground">
-          <span class="font-semibold text-foreground">{message.toolName ?? 'tool'}</span>
-          {#if message.isError}
-            <Badge variant="destructive">error</Badge>
-          {:else}
-            <Badge variant="secondary">result</Badge>
-          {/if}
-        </summary>
-        <pre class="scroll-thin mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px]">{toolResultText(message)}</pre>
-        {#if message.details !== undefined}
-          <div class="mt-2 border-t pt-2">
-            <div class="mb-1 flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              <span>Tool details</span>
-              {#if specialistLabel(message.details)}
-                <Badge variant="outline">{specialistLabel(message.details)}</Badge>
-              {/if}
-              {#if childIdOf(message.details)}
-                <Badge variant="secondary" class="font-mono">child #{childIdOf(message.details)}</Badge>
-              {/if}
-            </div>
-            <pre class="scroll-thin max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 font-mono text-[10px] text-muted-foreground">{formatDetails(message.details)}</pre>
-            {#if childIdOf(message.details)}
-              <button
-                type="button"
-                class="mt-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition hover:bg-accent"
-                onclick={() => inspectChild(message.details, message.toolName ?? 'specialist')}
-              >
-                Inspect specialist trace
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </details>
-      {#if toolChart}
+    {#if toolChart}
+      <div class="ml-9 max-w-[88%] space-y-2">
         {#if toolChart.valid && toolChart.spec}
-          <VegaLiteChart spec={toolChart.spec} source={toolChart.path ? `Saved to artifacts/${toolChart.path}` : undefined} />
+          <VegaLiteChart
+            spec={toolChart.spec}
+            source={toolChart.path ? `Saved to artifacts/${toolChart.path}` : undefined}
+            dark={resolvedTheme === 'dark'}
+          />
         {:else}
           <div class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
             Chart spec rejected: {toolChart.error}
           </div>
         {/if}
-      {/if}
-    </div>
+      </div>
+    {/if}
   {:else}
     <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
       {entry.kind}
@@ -799,58 +731,6 @@
   </div>
 </Dialog>
 
-<!-- Specialist child conversation trace dialog -->
-<Dialog bind:open={traceOpen} title={traceTitle} description="Task-owned specialist sub-agent transcript (hidden from the main conversation sidebar).">
-  <div class="scroll-thin max-h-[60vh] space-y-2 overflow-auto pr-1">
-    {#if traceLoading}
-      <div class="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-        <LoaderCircle class="h-4 w-4 animate-spin" /> Loading specialist trace…
-      </div>
-    {:else if traceEntries.length === 0}
-      <p class="rounded-lg border border-dashed px-3 py-6 text-center text-xs text-muted-foreground">
-        No trace entries recorded yet.
-      </p>
-    {:else}
-      {#each traceEntries as entry (entry.id)}
-        {#each entry.model ?? [] as message, index (index)}
-          <div class="rounded-lg border bg-card p-2.5 text-xs">
-            <div class="mb-1 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-              <span>{message.role}</span>
-              {#if message.toolName}
-                <Badge variant="outline" class="font-mono">{message.toolName}</Badge>
-              {/if}
-              {#if message.isError}
-                <Badge variant="destructive">error</Badge>
-              {/if}
-            </div>
-            {#if message.role === 'assistant'}
-              {#if messageThinking(message)}
-                <p class="mb-1 whitespace-pre-wrap text-[11px] text-muted-foreground">{messageThinking(message)}</p>
-              {/if}
-              {#if messageText(message)}
-                <div class="prose prose-xs max-w-none dark:prose-invert"><Markdown content={messageText(message)} /></div>
-              {/if}
-              {#if toolCalls(message).length > 0}
-                <div class="mt-1 flex flex-wrap gap-1">
-                  {#each toolCalls(message) as call, callIndex (callIndex)}
-                    <span class="rounded border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px]">{call.name}</span>
-                  {/each}
-                </div>
-              {/if}
-            {:else if message.role === 'user'}
-              <div class="whitespace-pre-wrap break-words">{messageText(message)}</div>
-            {:else if message.role === 'toolResult'}
-              <pre class="scroll-thin max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-2 font-mono text-[10px]">{toolResultText(message)}</pre>
-            {:else}
-              <div class="whitespace-pre-wrap break-words text-muted-foreground">{messageText(message)}</div>
-            {/if}
-          </div>
-        {/each}
-      {/each}
-    {/if}
-  </div>
-</Dialog>
-
 <div class="flex h-dvh overflow-hidden bg-background">
   <aside class="hidden w-72 shrink-0 border-r bg-muted/20 md:flex">
     {@render sidebar()}
@@ -896,6 +776,35 @@
         <Brain class="h-3.5 w-3.5" /> Memory
         <Badge variant="secondary" class="ml-0.5">{memory.length}</Badge>
       </Button>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          class="inline-flex h-8 w-8 items-center justify-center rounded-md border bg-background transition hover:bg-accent"
+          ariaLabel={`Appearance: ${themeMode}`}
+        >
+          {#if themeMode === 'system'}
+            <Monitor class="h-4 w-4" />
+          {:else if themeMode === 'dark'}
+            <Moon class="h-4 w-4" />
+          {:else}
+            <Sun class="h-4 w-4" />
+          {/if}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onSelect={() => setThemeMode('system')}>
+            <Monitor class="h-4 w-4" /> System
+            {#if themeMode === 'system'}<Check class="ml-auto h-4 w-4" />{/if}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setThemeMode('light')}>
+            <Sun class="h-4 w-4" /> Light
+            {#if themeMode === 'light'}<Check class="ml-auto h-4 w-4" />{/if}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setThemeMode('dark')}>
+            <Moon class="h-4 w-4" /> Dark
+            {#if themeMode === 'dark'}<Check class="ml-auto h-4 w-4" />{/if}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <DropdownMenu>
         <DropdownMenuTrigger
@@ -955,7 +864,7 @@
             </p>
           {/if}
 
-          {#if visibleEntries.length === 0 && !liveMessage && !busy}
+          {#if visibleEntries.length === 0 && !liveText && !busy}
             <div class="mx-auto max-w-xl py-10 text-center">
               <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
                 <Bot class="h-6 w-6" />
@@ -966,38 +875,16 @@
                 <code class="rounded bg-muted px-1">/workspace/health-data</code>.
               </p>
               <div class="mt-6 grid gap-2 text-left sm:grid-cols-2">
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('I want to understand my sleep data last week and know how I can improve my sleep.')}
-                >
-                  <span class="font-medium">Analyze my sleep last week</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Data Science → Health Expert + Coach</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('What does my HRV and resting heart rate trend over the past three weeks suggest, and what should I ask my doctor?')}
-                >
-                  <span class="font-medium">Interpret my trends</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Computed findings with cautious interpretation</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('Help me set a realistic sleep and activity goal for the next two weeks and track my progress.')}
-                >
-                  <span class="font-medium">Build a coaching plan</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Goals, habits, and progress tracking</span>
-                </button>
-                <button
-                  type="button"
-                  class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                  onclick={() => useSuggestion('I have had a mild headache for two days. What symptoms should prompt me to seek urgent care?')}
-                >
-                  <span class="font-medium">Assess a symptom question</span>
-                  <span class="mt-0.5 block text-xs text-muted-foreground">Red-flag screening and clinician questions</span>
-                </button>
+                {#each SUGGESTIONS as suggestion (suggestion.title)}
+                  <button
+                    type="button"
+                    class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
+                    onclick={() => useSuggestion(suggestion.prompt)}
+                  >
+                    <span class="font-medium">{suggestion.title}</span>
+                    <span class="mt-0.5 block text-xs text-muted-foreground">{suggestion.description}</span>
+                  </button>
+                {/each}
               </div>
             </div>
           {/if}
@@ -1006,88 +893,24 @@
             {@render renderEntry(entry)}
           {/each}
 
-          {#if liveTools.length > 0}
-            <div class="ml-9 max-w-[88%] rounded-xl border bg-muted/30 p-3">
-              <div class="mb-2 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <Sparkles class="h-3.5 w-3.5" /> Tool activity
+          {#if liveMessage && liveText}
+            <div class="flex gap-2.5">
+              <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                <Bot class="h-3.5 w-3.5" />
               </div>
-              <div class="space-y-2">
-                {#each liveTools as tool (tool.callId)}
-                  {@const liveChart = chartFromDetails(tool.details)}
-                  <div class="rounded-lg border bg-background px-2.5 py-2">
-                    <div class="flex items-center gap-2 text-xs">
-                      {#if tool.status === 'done'}
-                        <Check class="h-3.5 w-3.5 text-emerald-600" />
-                      {:else}
-                        <LoaderCircle class="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                      {/if}
-                      <span class="font-mono font-medium">{tool.name}</span>
-                      <Badge variant="outline">{tool.status}</Badge>
-                    </div>
-                    {#if tool.output}
-                      <pre class="scroll-thin mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-muted-foreground">{tool.output}</pre>
-                    {/if}
-                    {#if tool.details !== undefined}
-                      <div class="mt-2 border-t pt-2">
-                        <div class="mb-1 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          <span>Details</span>
-                          {#if specialistLabel(tool.details)}
-                            <Badge variant="outline">{specialistLabel(tool.details)}</Badge>
-                          {/if}
-                          {#if childIdOf(tool.details)}
-                            <Badge variant="secondary" class="font-mono">child #{childIdOf(tool.details)}</Badge>
-                          {/if}
-                        </div>
-                        <pre class="scroll-thin max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2 font-mono text-[10px] text-muted-foreground">{formatDetails(tool.details)}</pre>
-                        {#if childIdOf(tool.details)}
-                          <button
-                            type="button"
-                            class="mt-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition hover:bg-accent"
-                            onclick={() => inspectChild(tool.details, tool.name)}
-                          >
-                            Inspect specialist trace
-                          </button>
-                        {/if}
-                      </div>
-                    {/if}
-                    {#if liveChart}
-                      {#if liveChart.valid && liveChart.spec}
-                        <div class="mt-2">
-                          <VegaLiteChart spec={liveChart.spec} source={liveChart.path ? `Saved to artifacts/${liveChart.path}` : undefined} />
-                        </div>
-                      {:else}
-                        <p class="mt-2 text-[11px] text-destructive">Chart spec rejected: {liveChart.error}</p>
-                      {/if}
-                    {/if}
-                  </div>
-                {/each}
+              <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
+                {@render assistantMessage(liveMessage, true)}
               </div>
             </div>
           {/if}
 
-          {#if liveMessage}
-            {@const partialText = messageText(liveMessage)}
-            {@const partialThinking = messageThinking(liveMessage)}
-            {@const partialCalls = toolCalls(liveMessage)}
-            {#if partialText || partialThinking || partialCalls.length > 0}
-              <div class="flex gap-2.5">
-                <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                  <Bot class="h-3.5 w-3.5" />
-                </div>
-                <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-                  {@render assistantMessage(liveMessage, true)}
-                </div>
-              </div>
-            {/if}
-          {/if}
-
-          {#if busy && !liveMessage && liveTools.length === 0}
+          {#if busy && !liveText}
             <div class="flex gap-2.5">
               <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
                 <Bot class="h-3.5 w-3.5" />
               </div>
               <div class="flex items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm">
-                <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> Thinking…
+                <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> Working…
               </div>
             </div>
           {/if}

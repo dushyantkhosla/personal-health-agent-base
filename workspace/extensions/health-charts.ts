@@ -13,6 +13,8 @@ import { obj, opt, str, unknown as anyValue } from '@earendil-works/pi-schema';
  * draw the chart inline.
  */
 
+// Keep the local shape checks below in sync with app/src/lib/charts.ts (workspace
+// extensions cannot import `$lib`, and the runtime image does not ship app/src).
 const WORKSPACE_DIR = process.env.WORKSPACE_DIR || '/workspace';
 const CHARTS_DIR = join(WORKSPACE_DIR, 'artifacts', 'charts');
 const MAX_SPEC_BYTES = 250_000;

@@ -82,7 +82,8 @@ Implementation contract (Pi Durable pattern):
    `tx.scanConversations({ ownerTaskId: api.taskId })`; if none exists, call
    `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })` and
    `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })` in the same
-   commit. Every child removes the `health-subagents` extension (no recursive sub-agents); expert
+   commit. Every child removes the `health-subagents` extension (no recursive sub-agents) and the
+   orchestrator-only `agent-soul` extension (their own instructions are authoritative); expert
    and coach also remove `CodingTools`, `health-python`, `health-runner`, `codemode`, and
    `health-charts` and keep read-only core tools plus `health-research`. Data-science keeps
    `CodingTools`, `health-python`, `health-runner`, `codemode`, and `health-charts`, and removes

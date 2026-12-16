@@ -171,39 +171,63 @@ async function fetchAllowed(urlString: string): Promise<{
   for (let hop = 0; hop <= 5; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let response: Response;
+    const timeoutError = () =>
+      new Error(`Request to ${current.href} timed out after ${REQUEST_TIMEOUT_MS}ms.`);
     try {
-      response = await fetch(current, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: controller.signal,
-        headers: {
-          'user-agent': USER_AGENT,
-          accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5',
-          'accept-language': 'en-GB,en;q=0.9'
+      let response: Response;
+      try {
+        response = await fetch(current, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            'user-agent': USER_AGENT,
+            accept: 'text/html,application/json,text/plain;q=0.9,*/*;q=0.5',
+            'accept-language': 'en-GB,en;q=0.9'
+          }
+        });
+      } catch (error) {
+        if (controller.signal.aborted) throw timeoutError();
+        throw error;
+      }
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) throw new Error(`Redirect from ${current.href} had no Location header.`);
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel errors.
         }
-      });
+        const next = new URL(location, current);
+        if (!isAllowedUrl(next)) {
+          throw new Error(`Blocked redirect to disallowed URL: ${next.href}`);
+        }
+        current = next;
+        continue;
+      }
+
+      if (!response.ok) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // Ignore cancel errors.
+        }
+        throw new Error(`HTTP ${response.status} from ${current.href}`);
+      }
+      const contentType = response.headers.get('content-type') || '';
+      let text: string;
+      try {
+        // Keep the abort timer active through the body read, not just response headers.
+        text = await readLimitedText(response, MAX_FETCH_BYTES);
+      } catch (error) {
+        if (controller.signal.aborted) throw timeoutError();
+        throw error;
+      }
+      return { finalUrl: current.href, contentType, text };
     } finally {
       clearTimeout(timer);
     }
-
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (!location) throw new Error(`Redirect from ${current.href} had no Location header.`);
-      const next = new URL(location, current);
-      if (!isAllowedUrl(next)) {
-        throw new Error(`Blocked redirect to disallowed URL: ${next.href}`);
-      }
-      current = next;
-      continue;
-    }
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} from ${current.href}`);
-    }
-    const contentType = response.headers.get('content-type') || '';
-    const text = await readLimitedText(response, MAX_FETCH_BYTES);
-    return { finalUrl: current.href, contentType, text };
   }
   throw new Error('Too many redirects while fetching allowlisted source.');
 }
@@ -394,20 +418,34 @@ const search_health_sources = defineTool({
     const results: SearchResult[] = [];
     const providerStatus: ProviderStatus[] = [];
 
-    for (const provider of selected) {
-      try {
-        let rows: SearchResult[] = [];
-        if (provider === 'nhs') rows = await searchNhs(query, limit);
-        else if (provider === 'cdc') rows = await searchCdc(query, limit);
-        else rows = await searchWikipedia(query, limit);
-        results.push(...rows);
-        providerStatus.push({ source: provider, status: 'ok', count: rows.length });
-      } catch (error) {
+    const outcomes = await Promise.all(
+      selected.map(async (provider) => {
+        try {
+          let rows: SearchResult[] = [];
+          if (provider === 'nhs') rows = await searchNhs(query, limit);
+          else if (provider === 'cdc') rows = await searchCdc(query, limit);
+          else rows = await searchWikipedia(query, limit);
+          return { provider, rows, error: undefined as string | undefined };
+        } catch (error) {
+          return {
+            provider,
+            rows: [] as SearchResult[],
+            error: error instanceof Error ? error.message : String(error)
+          };
+        }
+      })
+    );
+    // Assemble in selection order so result/status ordering stays deterministic.
+    for (const outcome of outcomes) {
+      if (outcome.error !== undefined) {
         providerStatus.push({
-          source: provider,
+          source: outcome.provider,
           status: 'error',
-          error: error instanceof Error ? error.message : String(error)
+          error: outcome.error
         });
+      } else {
+        results.push(...outcome.rows);
+        providerStatus.push({ source: outcome.provider, status: 'ok', count: outcome.rows.length });
       }
     }
 

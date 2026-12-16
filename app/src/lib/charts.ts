@@ -1,6 +1,7 @@
-import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv';
-import vegaLiteSchema from 'vega-lite/vega-lite-schema.json';
+import type { ErrorObject, ValidateFunction } from 'ajv';
 
+// Local shape checks mirror workspace/extensions/health-charts.ts (`publish_chart`);
+// keep the two in sync. Full Ajv schema validation is client-side and lazy below.
 const VEGA_LITE_V6_SCHEMA_RE =
   /^https:\/\/vega\.github\.io\/schema\/vega-lite\/v6(?:\.\d+)?\.json$/;
 const BLOCKED_KEYS = new Set(['url', 'href', 'usermeta', 'loader']);
@@ -20,14 +21,23 @@ export type ChartCandidate = {
   path?: string;
 };
 
-let validator: ValidateFunction | undefined;
+let validatorPromise: Promise<ValidateFunction> | undefined;
 
-function getValidator(): ValidateFunction {
-  if (!validator) {
-    const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
-    validator = ajv.compile(vegaLiteSchema as object);
+function getValidator(): Promise<ValidateFunction> {
+  if (!validatorPromise) {
+    validatorPromise = (async () => {
+      const [{ default: Ajv }, { default: vegaLiteSchema }] = await Promise.all([
+        import('ajv'),
+        import('vega-lite/vega-lite-schema.json')
+      ]);
+      const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false });
+      return ajv.compile(vegaLiteSchema as object);
+    })().catch((error) => {
+      validatorPromise = undefined;
+      throw error;
+    });
   }
-  return validator;
+  return validatorPromise;
 }
 
 function isRecord(value: unknown): value is ChartSpec {
@@ -59,7 +69,8 @@ function formatAjvErrors(errors: ErrorObject[] | null | undefined): string {
   return list.join('; ') || 'unknown schema violation';
 }
 
-export function validateVegaLiteSpec(spec: unknown): ChartValidation {
+/** Cheap synchronous contract checks. Full Vega-Lite schema validation is lazy (see validateVegaLiteSchema). */
+export function validateVegaLiteShape(spec: unknown): ChartValidation {
   if (!isRecord(spec)) {
     return { valid: false, error: 'The chart spec must be a JSON object.' };
   }
@@ -103,7 +114,20 @@ export function validateVegaLiteSpec(spec: unknown): ChartValidation {
   if (bytes > MAX_SPEC_BYTES) {
     return { valid: false, error: `Chart spec is too large (${bytes} bytes; max ${MAX_SPEC_BYTES}).` };
   }
-  const validate = getValidator();
+  return { valid: true, spec, warnings: [] };
+}
+
+/** Full Vega-Lite schema validation. Loads Ajv and the schema lazily on the first chart. */
+export async function validateVegaLiteSchema(spec: ChartSpec): Promise<ChartValidation> {
+  let validate: ValidateFunction;
+  try {
+    validate = await getValidator();
+  } catch (error) {
+    return {
+      valid: false,
+      error: `Vega-Lite schema validator failed to load: ${error instanceof Error ? error.message : String(error)}`
+    };
+  }
   if (!validate(spec)) {
     return {
       valid: false,
@@ -128,8 +152,12 @@ function titleFromSpec(spec: ChartSpec | undefined): string | undefined {
   return undefined;
 }
 
+export function chartTitle(spec: unknown): string {
+  return titleFromSpec(isRecord(spec) ? spec : undefined) ?? 'Chart';
+}
+
 function toCandidate(spec: unknown, extra?: { title?: string; path?: string }): ChartCandidate {
-  const checked = validateVegaLiteSpec(spec);
+  const checked = validateVegaLiteShape(spec);
   if (!checked.valid) {
     return { valid: false, error: checked.error, title: extra?.title, path: extra?.path };
   }

@@ -39,6 +39,19 @@ const LIMITS = {
   maxSuspensions: 100
 } as const;
 
+/** Reuse one Monty worker pool for the life of the process; each call still gets a fresh session. */
+let poolPromise: Promise<Monty> | undefined;
+
+function getPool(): Promise<Monty> {
+  if (!poolPromise) {
+    poolPromise = Monty.create({ maxProcesses: 1, requestTimeout: 15 }).catch((error) => {
+      poolPromise = undefined;
+      throw error;
+    });
+  }
+  return poolPromise;
+}
+
 function truncate(text: string, max = MAX_OUTPUT_CHARS): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false };
   return { text: `${text.slice(0, max)}\n… [output truncated at ${max} chars]`, truncated: true };
@@ -122,13 +135,12 @@ const run_python = defineTool({
     const code = (args as { code?: string }).code ?? '';
     if (!code.trim()) throw new Error('Python `code` must not be empty.');
 
-    let pool: Monty | undefined;
     let session: Awaited<ReturnType<Monty['checkout']>> | undefined;
     let mount: MountDir | undefined;
     const collector = new CollectString(MAX_PRINT_BYTES);
 
     try {
-      pool = await Monty.create({ maxProcesses: 1, requestTimeout: 15 });
+      const pool = await getPool();
       mount = new MountDir({
         hostPath: HEALTH_DATA_DIR,
         virtualPath: VIRTUAL_DATA_DIR,
@@ -187,11 +199,6 @@ const run_python = defineTool({
         await session?.close();
       } catch {
         // Worker already gone.
-      }
-      try {
-        await pool?.close();
-      } catch {
-        // Pool already closed.
       }
       mount?.close();
     }

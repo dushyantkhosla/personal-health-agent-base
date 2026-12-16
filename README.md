@@ -116,11 +116,13 @@ npm start
   1. Looks up an existing child with `scanConversations({ ownerTaskId: api.taskId })` and, if absent,
      creates exactly one with `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })`
      and configures it in the same commit via `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })`.
-     The `health-subagents` extension is removed from every child so it cannot recursively invoke
-     other health specialists; expert/coach also lose `CodingTools`, `health-python`, `health-runner`,
-     `codemode`, and `health-charts` and keep read-only core tools plus `health-research`. The
-     data-science child keeps `CodingTools`, gets the `run_python` Monty sandbox, the
-     `run_data_python` data-science runner, the `codemode` JS sandbox, and `health-charts`, and
+     The `health-subagents` extension and the separate orchestrator-only `agent-soul` extension are
+     removed from every child so it cannot recursively invoke other health specialists and the
+     orchestrator soul is not injected into specialist turns; expert/coach also lose `CodingTools`,
+     `health-python`, `health-runner`, `codemode`, and `health-charts` and keep read-only core tools
+     plus `health-research`. The data-science child keeps `CodingTools`, gets the `run_python` Monty
+     sandbox, the `run_data_python` data-science runner, the `codemode` JS sandbox, and
+     `health-charts`, and
      removes `health-research`.
   2. Submits the assignment with deterministic `requestId: health-subagent:${api.taskId}` and waits
      for settlement. Replays after a crash reuse the same child and submission, which is why the
@@ -305,7 +307,8 @@ SvelteKit adapter-node — one Node process :3000
    ├─ BFF routes: conversations, messages, fork, abort, compact, memory, artifacts
    └─ Pi Durable Harness (sole owner of /data/agent.sqlite)
         ├─ CodingTools (read/write/edit/bash) via NodeExecutionEnv({ cwd: /workspace })
-        ├─ agent-core extension: soul + discovery + current_state + memory tools
+        ├─ agent-soul extension: soul section (orchestrator only; removed from specialist children)
+        ├─ agent-core extension: discovery + current_state + memory tools
         ├─ health-subagents extension: 3 specialist tools -> task-owned child conversations
         ├─ health-research extension: allowlisted NHS/CDC/Wikipedia search + fetch
         ├─ health-python extension: Monty Python sandbox (DS child only)

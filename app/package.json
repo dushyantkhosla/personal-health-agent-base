@@ -25,7 +25,6 @@
     "jiti": "^2.7.0",
     "marked": "^17.0.2",
     "tailwind-merge": "^3.7.3",
-    "tailwind-variants": "^4.1.0",
     "vega": "^6.4.2",
     "vega-embed": "^7.5.0",
     "vega-lite": "^6.5.0"
@@ -34,7 +33,6 @@
     "@sveltejs/adapter-node": "^5.5.8",
     "@sveltejs/kit": "^2.70.4",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
-    "@tailwindcss/typography": "^0.5.19",
     "autoprefixer": "^10.4.27",
     "postcss": "^8.5.6",
     "svelte": "^5.61.1",
