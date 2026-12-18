@@ -210,7 +210,8 @@ export async function searchHistory(
   source: HistorySource,
   dataDir: string,
   args: { query: string; conversationId?: ConversationRecord['id']; since?: string; limit?: number },
-  context: Context
+  context: Context,
+  injectedStore?: HistoryStore
 ): Promise<string> {
   const match = ftsQuery(args.query);
   if (!match) return 'No searchable terms in query.';
@@ -221,7 +222,7 @@ export async function searchHistory(
     sinceMs = parsed;
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
-  const store = openHistoryStore(dataDir);
+  const store = injectedStore ?? openHistoryStore(dataDir);
   await indexNewEntries(source, store, context, args.conversationId);
 
   const rows = store.search(match, { conversationId: args.conversationId, sinceMs, limit });

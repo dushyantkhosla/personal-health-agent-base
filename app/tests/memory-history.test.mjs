@@ -419,6 +419,58 @@ test('scoped search for an empty or missing conversation indexes nothing else', 
 });
 
 
+test('searchHistory uses an explicitly provided store at the store seam', async () => {
+  const historyDir = join(caseDir, 'history');
+  const realStore = openHistoryStore(historyDir);
+  const seen = [];
+  const store = {
+    maxIndexedEntryId(conversationId) {
+      seen.push(['maxIndexedEntryId', conversationId]);
+      return realStore.maxIndexedEntryId(conversationId);
+    },
+    insertPage(conversationId, entries) {
+      seen.push(['insertPage', conversationId]);
+      return realStore.insertPage(conversationId, entries);
+    },
+    search(match, filters) {
+      seen.push(['search', match]);
+      return realStore.search(match, filters);
+    }
+  };
+  const recording = recordingSource({
+    allowedId: 9,
+    async latestEntries(conversationId) {
+      return [{ id: conversationId, latestEntryId: 1 }];
+    },
+    async *entryPages() {
+      yield {
+        items: [
+          {
+            id: 1,
+            kind: 'test.message',
+            model: [{ role: 'user', content: 'injected store needle', timestamp: 1_700_000_000_000 }]
+          }
+        ]
+      };
+    }
+  });
+
+  const output = await searchHistory(
+    recording,
+    historyDir,
+    { query: 'injected needle', conversationId: 9 },
+    BACKGROUND_CONTEXT,
+    store
+  );
+
+  assert.match(output, /conversation=9/);
+  assert.deepEqual(seen, [
+    ['maxIndexedEntryId', 9],
+    ['insertPage', 9],
+    ['search', '"injected" AND "needle"']
+  ]);
+});
+
 test('history store keeps the on-disk layout and one open store per data directory', () => {
   const dirA = join(caseDir, 'store-a');
   const dirB = join(caseDir, 'store-b');
