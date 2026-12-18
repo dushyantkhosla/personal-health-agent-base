@@ -46,6 +46,9 @@ ENV NODE_ENV=production \
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/build ./build
 COPY --from=build /app/package.json ./
+# Workspace extensions load via jiti from /workspace/extensions and import the same
+# shared chart-spec validator source the app build uses (../../app/src/lib/chart-spec).
+COPY --from=build /app/src/lib/chart-spec.ts ./src/lib/chart-spec.ts
 
 # Default workspace baked into the image; compose bind-mounts overlay it.
 COPY --chown=agent:agent workspace/ /workspace/
