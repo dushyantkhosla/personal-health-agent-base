@@ -1,10 +1,16 @@
 import { redirect, type Handle, type ServerInit } from '@sveltejs/kit';
-import { SESSION_COOKIE, verifyRawToken, verifySessionCookie } from '$lib/server/auth';
+import {
+  assertAuthTokenConfigured,
+  SESSION_COOKIE,
+  verifyRawToken,
+  verifySessionCookie
+} from '$lib/server/auth';
 import { getRuntime } from '$lib/server/agent/harness';
 
-// SvelteKit adapter-node starts one Node process: initialize the singleton
-// Pi Durable Harness before the server begins accepting requests.
+// SvelteKit adapter-node starts one Node process: fail closed on credentials,
+// then initialize the singleton Pi Durable Harness before serving requests.
 export const init: ServerInit = async () => {
+  assertAuthTokenConfigured();
   await getRuntime();
 };
 

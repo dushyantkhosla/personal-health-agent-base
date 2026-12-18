@@ -23,7 +23,8 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 
 ```bash
 cp .env.example .env
-# Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
+# Edit .env: set a private PWA_AUTH_TOKEN (required; the server refuses to start
+# if it is missing or still the old public default) and the API key for your MODEL_PROVIDER/MODEL_ID
 docker compose up -d --build
 docker compose logs -f agent
 ```
@@ -63,7 +64,7 @@ docker compose logs -f agent
 ```bash
 cd app
 npm install
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=openai \
 MODEL_ID=gpt-4o-mini \
 OPENAI_API_KEY=sk-... \
@@ -82,7 +83,7 @@ production-style check:
 cd app
 npm run check
 npm run build
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=opencode-go \
 MODEL_ID=deepseek-v4.1-flash \
 OPENCODE_API_KEY=... \
@@ -235,7 +236,7 @@ JSON/CSV outputs) before returning one synthesized answer with a safety disclaim
 # 1. Build/check and start the production server locally (or use docker compose)
 cd app && npm run check && npm run build
 cd ..
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 BASE=http://localhost:3001
 
 # 2. Authenticate by creating a conversation with the bearer token
@@ -420,7 +421,7 @@ blindly repeated.
 Example API usage:
 
 ```bash
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 curl -fsS http://localhost:3001/api/health
 
 CID=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
@@ -452,9 +453,11 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   Artifacts drawer. They are not stored in SQLite.
 - **Soul/skills:** edits to `soul.md` (read-only mount) and `skills/*/SKILL.md` are picked up on the
   next model turn; no restart required for markdown/skills/scripts.
-- **Security:** keep the service on localhost or behind an authenticated TLS reverse proxy. Set
-  `COOKIE_SECURE=true` when serving over HTTPS. The agent shell runs inside the container as `agent`
-  with file tools rooted at `/workspace`; do not mount Docker sockets or host credentials.
+- **Network exposure:** the published host port binds to `127.0.0.1` by default. Setting
+  `HOST_BIND_IP=0.0.0.0` exposes the UI beyond this machine; only do that deliberately or put an
+  authenticated TLS reverse proxy in front. Set `COOKIE_SECURE=true` when serving over HTTPS. The
+  agent shell runs inside the container as `agent` with file tools rooted at `/workspace`; do not
+  mount Docker sockets or host credentials.
 - **Troubleshooting no model / 401 from provider:** check `docker compose logs agent`, confirm
   `MODEL_PROVIDER`/`MODEL_ID` exist in the pi-ai catalog and the matching API key is set in `.env`.
   If no model is configured, runs end with `runFailure.reason = no_model` and the UI shows it.
