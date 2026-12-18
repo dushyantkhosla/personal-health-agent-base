@@ -275,3 +275,30 @@ test('symlinks inside artifacts that stay inside are allowed with resolved targe
   assert.match(html.headers.get('content-disposition') ?? '', /^attachment;/);
   await html.body?.cancel();
 });
+
+test('ordinary nested artifact paths keep working', async () => {
+  const response = await requestArtifact('nested/deep/inner.txt');
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'nested content\n');
+});
+
+test('lexical traversal attempts are refused', async () => {
+  const attempts = [
+    '..%2F..%2Foutside%2Fsecret.txt',
+    '%2e%2e%2f%2e%2e%2foutside%2fsecret.txt',
+    'nested%2F..%2F..%2F..%2Foutside%2Fsecret.txt',
+    '%2e%2e/%2e%2e/outside/secret.txt'
+  ];
+  for (const attempt of attempts) {
+    const response = await requestArtifact(attempt);
+    assert.ok(
+      response.status === 400 || response.status === 404,
+      `${attempt} should be refused, got ${response.status}`
+    );
+    const text = await response.text();
+    if (response.status === 400) {
+      assert.equal(JSON.parse(text).error, 'Invalid path');
+    }
+    assert.ok(!text.includes('outside secret'), `${attempt} must not leak contents`);
+  }
+});
