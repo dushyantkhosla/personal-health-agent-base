@@ -167,16 +167,18 @@ test('trace cursor paging reaches entries beyond 100 in order through the final 
   assert.equal(firstResponse.status, 200);
   const first = await firstResponse.json();
   assert.equal(first.entries.length, 100);
-  assert.ok(first.next, 'first trace window should expose a continuation cursor');
+  assert.equal(typeof first.nextCursor, 'string', 'first trace window should expose a continuation cursor');
+  assert.equal(first.next, undefined, 'only the single nextCursor field is exposed');
 
-  const secondResponse = await requestTrace(`?cursor=${encodeURIComponent(first.next)}`);
+  const secondResponse = await requestTrace(`?cursor=${encodeURIComponent(first.nextCursor)}`);
   assert.equal(secondResponse.status, 200);
   const second = await secondResponse.json();
   assert.deepEqual(
     second.entries.map((entry) => entry.id),
     seededEntryIds.slice(100)
   );
-  assert.equal(second.next, undefined, 'last window has no continuation cursor');
+  assert.equal(second.nextCursor, undefined, 'last window has no continuation cursor');
+  assert.equal(second.next, undefined);
   assert.equal(second.entries.length, SEEDED_ENTRIES - 100);
 
   const finalMessage = second.entries.at(-1).model[0];
@@ -188,8 +190,16 @@ test('trace cursor paging reaches entries beyond 100 in order through the final 
 });
 
 test('trace rejects malformed cursors without a server error', async () => {
-  const response = await requestTrace('?cursor=not-a-valid-cursor');
-  assert.equal(response.status, 400);
-  const body = await response.json();
-  assert.match(body.error, /cursor/i);
+  const malformed = [
+    'not-a-valid-cursor',
+    '100',
+    encodeURIComponent(JSON.stringify({ after: 100, order: 'ascending' })),
+    encodeURIComponent(JSON.stringify('100'))
+  ];
+  for (const raw of malformed) {
+    const response = await requestTrace(`?cursor=${raw}`);
+    assert.equal(response.status, 400, `cursor ${raw} should be rejected`);
+    const body = await response.json();
+    assert.match(body.error, /cursor/i);
+  }
 });
