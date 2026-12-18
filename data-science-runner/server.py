@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,8 +35,18 @@ MAX_REQUEST_BYTES = 256 * 1024
 MAX_OUTPUT_BYTES = 256 * 1024
 MAX_TIMEOUT_SECS = 60.0
 DEFAULT_TIMEOUT_SECS = 30.0
+MAX_CONCURRENT_RUNS = 2
 EXECUTOR_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "executor.py")
 REQUIRED_PACKAGES = ["pandas", "numpy", "scipy", "statsmodels", "scikit-learn"]
+
+_RUN_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
+_ACTIVE_RUNS_LOCK = threading.Lock()
+_ACTIVE_RUNS = 0
+
+
+def active_runs() -> int:
+    with _ACTIVE_RUNS_LOCK:
+        return _ACTIVE_RUNS
 
 
 def package_versions() -> dict[str, str | None]:
@@ -161,6 +172,8 @@ class Handler(BaseHTTPRequestHandler):
                 "service": "data-science-runner",
                 "packages": PACKAGE_VERSIONS,
                 "health_data_dir": os.path.isdir("/workspace/health-data"),
+                "max_concurrent_runs": MAX_CONCURRENT_RUNS,
+                "active_runs": active_runs(),
             }
         ).encode("utf-8")
         self.send_response(200)
@@ -215,12 +228,28 @@ class Handler(BaseHTTPRequestHandler):
             return
         timeout_secs = min(max(timeout_secs, 1.0), MAX_TIMEOUT_SECS)
 
-        try:
-            result = run_code(code, timeout_secs)
-        except Exception as exc:  # Infrastructure failure, not sandboxed-code error.
-            self.log_error("runner failure: %r", exc)
-            json_error(self, 500, f"Runner internal error: {exc}")
+        if not _RUN_SLOTS.acquire(blocking=False):
+            json_error(
+                self,
+                429,
+                f"Runner busy: max {MAX_CONCURRENT_RUNS} concurrent executions already running",
+            )
             return
+
+        global _ACTIVE_RUNS
+        with _ACTIVE_RUNS_LOCK:
+            _ACTIVE_RUNS += 1
+        try:
+            try:
+                result = run_code(code, timeout_secs)
+            except Exception as exc:  # Infrastructure failure, not sandboxed-code error.
+                self.log_error("runner failure: %r", exc)
+                json_error(self, 500, f"Runner internal error: {exc}")
+                return
+        finally:
+            with _ACTIVE_RUNS_LOCK:
+                _ACTIVE_RUNS -= 1
+            _RUN_SLOTS.release()
 
         body = json.dumps(result).encode("utf-8")
         self.send_response(200)

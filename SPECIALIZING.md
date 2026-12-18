@@ -82,13 +82,15 @@ Implementation contract (Pi Durable pattern):
    `tx.scanConversations({ ownerTaskId: api.taskId })`; if none exists, call
    `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })` and
    `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })` in the same
-   commit. Every child removes the `health-subagents` extension (no recursive sub-agents) and the
-   orchestrator-only `agent-soul` extension (their own instructions are authoritative); expert
-   and coach also remove `CodingTools`, `health-python`, `health-runner`, `codemode`, and
-   `health-charts` and keep read-only core tools plus `health-research`. Data-science keeps
-   `CodingTools`, `health-python`, `health-runner`, `codemode`, and `health-charts`, and removes
-   `health-research`. Ownerless orchestrator conversations remove `health-python`, `health-runner`,
-   `health-research`, `health-charts`, and `codemode` at creation.
+   commit. Every child removes the `health-subagents` extension (no recursive sub-agents), the
+   orchestrator-only `agent-soul` extension (their own instructions are authoritative), and the
+   orchestrator-only `agent-orchestrator` extension (profile-memory writes and `reload_harness`
+   stay with the orchestrator); expert and coach also remove `CodingTools`, `health-python`,
+   `health-runner`, `codemode`, and `health-charts` and keep read-only core tools plus
+   `health-research`. Data-science keeps `CodingTools`, `health-python`, `health-runner`,
+   `codemode`, and `health-charts`, and removes `health-research`. Ownerless orchestrator
+   conversations remove `health-python`, `health-runner`, `health-research`, `health-charts`,
+   and `codemode` at creation.
    Children inherit the parent model/context by default (Pi Durable copies the owner conversation's
    agent).
 2. **Replay-safe submission:** submit with deterministic `requestId: health-subagent:${api.taskId}`
