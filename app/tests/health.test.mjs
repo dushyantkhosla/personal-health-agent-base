@@ -138,3 +138,22 @@ test('health returns 503 when the configured model is not in the catalog', async
     await server.stop();
   }
 });
+
+test('health returns ok with agent and model identity for a fully configured agent', async () => {
+  const server = await startHealthServer({
+    modelProvider: 'openai',
+    modelId: 'gpt-4o-mini',
+    agentName: 'Healthy Test Agent'
+  });
+  try {
+    const response = await health(server);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.status, 'ok');
+    assert.equal(body.ready, true);
+    assert.equal(body.agent, 'Healthy Test Agent');
+    assert.equal(body.model, 'openai/gpt-4o-mini');
+  } finally {
+    await server.stop();
+  }
+});
