@@ -205,6 +205,47 @@ test('unscoped search still finds and indexes entries across all conversations',
   ]);
 });
 
+test('initial history indexing yields to the event loop between pages', async () => {
+  const historyDir = join(caseDir, 'history');
+  const conversation = await harness.commit(
+    (tx) => tx.createConversation({ ownership: { kind: 'ownerless' } }),
+    BACKGROUND_CONTEXT
+  );
+  const totalEntries = 450;
+  await harness.commit(async (tx) => {
+    for (let i = 0; i < totalEntries; i += 1) {
+      await tx.appendEntry(conversation.id, {
+        kind: 'test.message',
+        model: [
+          { role: 'user', content: `yield probe entry ${i}`, timestamp: 1_700_000_100_000 + i }
+        ]
+      });
+    }
+  }, BACKGROUND_CONTEXT);
+
+  let completed = false;
+  const pending = searchHistory(harness, historyDir, { query: 'yield probe' }, BACKGROUND_CONTEXT).then(
+    (output) => {
+      completed = true;
+      return output;
+    }
+  );
+  const yieldedWhileIndexing = await new Promise((resolve) => {
+    setImmediate(() => resolve(!completed));
+  });
+  const output = await pending;
+
+  assert.equal(
+    yieldedWhileIndexing,
+    true,
+    'history indexing should yield to the event loop between pages'
+  );
+  assert.match(output, new RegExp(`conversation=${conversation.id}\\b`));
+  assert.match(output, /\[yield\] \[probe\] entry 449/);
+  assert.deepEqual(indexedRows(historyDir), [{ conversationId: conversation.id, count: totalEntries }]);
+  assert.equal(ftsRowCount(historyDir), totalEntries);
+});
+
 test('repeated scoped searches stay incremental and append-only', async () => {
   const historyDir = join(caseDir, 'history');
   const targetId = await seedConversation([

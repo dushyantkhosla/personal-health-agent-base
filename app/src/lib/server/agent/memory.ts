@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineDoc,
@@ -172,6 +173,8 @@ async function indexNewEntries(
           throw error;
         }
       }
+      // Yield to the event loop between pages so initial indexing cannot stall the server.
+      await yieldToEventLoop();
       if (!page.next) break;
       cursor = page.next;
     }
