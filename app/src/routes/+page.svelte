@@ -5,7 +5,6 @@
     Brain,
     Check,
     ChevronDown,
-    Download,
     FileText,
     GitFork,
     LoaderCircle,
@@ -13,13 +12,13 @@
     Menu,
     Monitor,
     Moon,
-    RefreshCw,
     Send,
     Sparkles,
     Square,
     Sun,
     User
   } from '@lucide/svelte';
+  import ArtifactsDrawer from '$lib/components/ArtifactsDrawer.svelte';
   import ConversationSidebar from '$lib/components/ConversationSidebar.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
@@ -41,11 +40,10 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
-  import { ScrollArea } from '$lib/components/ui/scroll-area';
   import { Separator } from '$lib/components/ui/separator';
   import { Sheet } from '$lib/components/ui/sheet';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { cn, formatBytes, formatTime } from '$lib/utils';
+  import { cn } from '$lib/utils';
   import type {
     ArtifactInfo,
     ContentBlock,
@@ -387,11 +385,6 @@
     void refreshArtifacts();
   }
 
-  function artifactUrl(path: string, inline = false): string {
-    const encoded = path.split('/').map(encodeURIComponent).join('/');
-    return `/api/artifacts/${encoded}${inline ? '?inline=1' : ''}`;
-  }
-
   async function logout() {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
@@ -549,63 +542,12 @@
 </Sheet>
 
 <!-- Artifacts drawer -->
-<Sheet bind:open={artifactsOpen} side="right" title="Artifacts" class="max-w-lg">
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center justify-between border-b px-4 py-2">
-      <p class="text-xs text-muted-foreground">Files written to <code class="rounded bg-muted px-1">/workspace/artifacts</code></p>
-      <Button variant="ghost" size="sm" onclick={() => void refreshArtifacts()} disabled={artifactsLoading}>
-        <RefreshCw class={cn('h-3.5 w-3.5', artifactsLoading && 'animate-spin')} /> Refresh
-      </Button>
-    </div>
-    <ScrollArea class="min-h-0 flex-1 p-3">
-      {#if artifactsLoading && artifacts.length === 0}
-        <div class="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <LoaderCircle class="h-4 w-4 animate-spin" /> Loading artifacts…
-        </div>
-      {:else if artifacts.length === 0}
-        <div class="py-10 text-center text-sm text-muted-foreground">
-          <FileText class="mx-auto mb-2 h-7 w-7 opacity-50" />
-          No artifacts yet. Ask the agent to generate a PDF or report.
-        </div>
-      {:else}
-        <ul class="space-y-2">
-          {#each artifacts as artifact (artifact.path)}
-            <li class="flex items-center gap-3 rounded-lg border bg-card p-3">
-              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted">
-                <FileText class="h-4 w-4 text-muted-foreground" />
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-sm font-medium">{artifact.name}</div>
-                <div class="truncate text-[11px] text-muted-foreground">
-                  {artifact.path} · {formatBytes(artifact.size)} · {formatTime(artifact.modifiedAt)}
-                </div>
-              </div>
-              <a
-                href={artifactUrl(artifact.path, true)}
-                target="_blank"
-                rel="noreferrer"
-                class="rounded-md p-2 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                title="Open in new tab"
-                aria-label={`Open ${artifact.name}`}
-              >
-                <FileText class="h-4 w-4" />
-              </a>
-              <a
-                href={artifactUrl(artifact.path)}
-                download={artifact.name}
-                class="rounded-md p-2 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                title="Download"
-                aria-label={`Download ${artifact.name}`}
-              >
-                <Download class="h-4 w-4" />
-              </a>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </ScrollArea>
-  </div>
-</Sheet>
+<ArtifactsDrawer
+  bind:open={artifactsOpen}
+  {artifacts}
+  loading={artifactsLoading}
+  onRefresh={() => void refreshArtifacts()}
+/>
 
 <!-- Memory & context dialog -->
 <Dialog bind:open={memoryOpen} title="Profile memory & context" description="Durable profile facts the agent maintains automatically, plus compaction status.">
