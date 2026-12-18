@@ -106,9 +106,13 @@ function ftsRowCount(historyDir) {
   });
 }
 
-// Recording source: wraps the harness source and fails the test if History
-// search reaches outside the requested scope — no Proxy over the Harness.
-function recordingSource(realSource, allowedId) {
+// Recording fake source: records every call and, when given an allowed
+// conversation id, fails the test if History search reaches outside that scope.
+function recordingSource({
+  allowedId,
+  latestEntries = async () => [],
+  entryPages = async function* () {}
+} = {}) {
   const calls = [];
   const guard = (what) => {
     throw new Error(`scoped search must not ${what}`);
@@ -117,13 +121,15 @@ function recordingSource(realSource, allowedId) {
     calls,
     async latestEntries(conversationId, context) {
       calls.push(['latestEntries', conversationId]);
-      if (conversationId !== allowedId) guard('scan all conversations');
-      return realSource.latestEntries(conversationId, context);
+      if (allowedId !== undefined && conversationId !== allowedId) guard('scan all conversations');
+      return latestEntries(conversationId, context);
     },
     async *entryPages(conversationId, minEntryId, context) {
       calls.push(['entryPages', conversationId]);
-      if (conversationId !== allowedId) guard(`read unrelated conversation ${conversationId}`);
-      yield* realSource.entryPages(conversationId, minEntryId, context);
+      if (allowedId !== undefined && conversationId !== allowedId) {
+        guard(`read unrelated conversation ${conversationId}`);
+      }
+      yield* entryPages(conversationId, minEntryId, context);
     }
   };
 }
@@ -200,7 +206,13 @@ test('scoped search does not scan or read unrelated conversations', async () => 
   const unrelatedId = await seedConversation([
     { text: 'poison guard unrelated record', timestamp: 1_700_000_003_000 }
   ]);
-  const recording = recordingSource(createHarnessHistorySource(harness), targetId);
+  const realSource = createHarnessHistorySource(harness);
+  const recording = recordingSource({
+    allowedId: targetId,
+    latestEntries: (conversationId, context) => realSource.latestEntries(conversationId, context),
+    entryPages: (conversationId, minEntryId, context) =>
+      realSource.entryPages(conversationId, minEntryId, context)
+  });
 
   const output = await searchHistory(
     recording,
@@ -221,14 +233,12 @@ test('scoped search does not scan or read unrelated conversations', async () => 
 
 test('searchHistory indexes only what a recording source yields for the requested scope', async () => {
   const historyDir = join(caseDir, 'history');
-  const calls = [];
-  const source = {
+  const recording = recordingSource({
+    allowedId: 7,
     async latestEntries(conversationId) {
-      calls.push(['latestEntries', conversationId]);
       return [{ id: conversationId, latest: 1 }];
     },
-    async *entryPages(conversationId, minEntryId) {
-      calls.push(['entryPages', conversationId, minEntryId]);
+    async *entryPages() {
       yield {
         items: [
           {
@@ -239,10 +249,10 @@ test('searchHistory indexes only what a recording source yields for the requeste
         ]
       };
     }
-  };
+  });
 
   const output = await searchHistory(
-    source,
+    recording,
     historyDir,
     { query: 'recording needle', conversationId: 7 },
     BACKGROUND_CONTEXT
@@ -250,9 +260,9 @@ test('searchHistory indexes only what a recording source yields for the requeste
 
   assert.match(output, /conversation=7/);
   assert.match(output, /recording/);
-  assert.deepEqual(calls, [
+  assert.deepEqual(recording.calls, [
     ['latestEntries', 7],
-    ['entryPages', 7, undefined]
+    ['entryPages', 7]
   ]);
   assert.deepEqual(indexedRows(historyDir), [{ conversationId: 7, count: 1 }]);
 });
@@ -454,14 +464,11 @@ test('history store keeps the on-disk layout and one open store per data directo
 
 test('entry conversion skips system snapshots and prefixes tool results', async () => {
   const historyDir = join(caseDir, 'history');
-  const calls = [];
-  const source = {
-    async latestEntries(conversationId) {
-      calls.push(['latestEntries', conversationId]);
+  const recording = recordingSource({
+    async latestEntries() {
       return [{ id: 11, latest: 3 }];
     },
-    async *entryPages(conversationId, minEntryId) {
-      calls.push(['entryPages', conversationId, minEntryId]);
+    async *entryPages() {
       yield {
         items: [
           {
@@ -482,9 +489,9 @@ test('entry conversion skips system snapshots and prefixes tool results', async 
         ]
       };
     }
-  };
+  });
 
-  const output = await searchHistory(source, historyDir, { query: 'needle' }, BACKGROUND_CONTEXT);
+  const output = await searchHistory(recording, historyDir, { query: 'needle' }, BACKGROUND_CONTEXT);
   assert.match(output, /conversation=11 entry=2 role=toolResult/);
   assert.match(output, /\[tool result: lookup\] tool \[needle\] result/);
   assert.equal(output.includes('system needle hidden'), false);
@@ -494,24 +501,15 @@ test('entry conversion skips system snapshots and prefixes tool results', async 
 
 test('history search preserves query and timestamp validation messages', async () => {
   const historyDir = join(caseDir, 'history');
-  const calls = [];
-  const source = {
-    async latestEntries(conversationId) {
-      calls.push(['latestEntries', conversationId]);
-      return [];
-    },
-    async *entryPages(conversationId) {
-      calls.push(['entryPages', conversationId]);
-    }
-  };
+  const recording = recordingSource();
 
   assert.equal(
-    await searchHistory(source, historyDir, { query: '   !!!   ' }, BACKGROUND_CONTEXT),
+    await searchHistory(recording, historyDir, { query: '   !!!   ' }, BACKGROUND_CONTEXT),
     'No searchable terms in query.'
   );
   await assert.rejects(
-    () => searchHistory(source, historyDir, { query: 'needle', since: 'not-a-date' }, BACKGROUND_CONTEXT),
+    () => searchHistory(recording, historyDir, { query: 'needle', since: 'not-a-date' }, BACKGROUND_CONTEXT),
     /Invalid "since" timestamp: not-a-date/
   );
-  assert.deepEqual(calls, []);
+  assert.deepEqual(recording.calls, []);
 });
