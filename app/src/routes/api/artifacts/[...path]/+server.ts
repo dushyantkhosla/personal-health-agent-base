@@ -27,8 +27,10 @@ export const GET: RequestHandler = async ({ params, url }) => {
     if (!info.isFile()) return json({ error: 'Not a file' }, { status: 404 });
     const data = await readFile(target);
     const filename = basename(target);
-    const mime = MIME[extname(filename).toLowerCase()] ?? 'application/octet-stream';
-    const disposition = url.searchParams.get('inline') === '1' ? 'inline' : 'attachment';
+    const extension = extname(filename).toLowerCase();
+    const mime = MIME[extension] ?? 'application/octet-stream';
+    const activeContent = extension === '.html' || extension === '.svg';
+    const disposition = !activeContent && url.searchParams.get('inline') === '1' ? 'inline' : 'attachment';
     return new Response(data, {
       headers: {
         'content-type': mime,
