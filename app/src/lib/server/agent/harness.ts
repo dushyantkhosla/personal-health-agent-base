@@ -115,6 +115,15 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     ]
   });
 
+  const memoryTools = createMemoryTools(() => harnessRef, DATA_DIR);
+
+  // Orchestrator-only capability set: specialists remove this extension so
+  // profile-memory writes and harness reload physically stay with the user-facing conversation.
+  const orchestratorExtension = defineExtension({
+    name: 'agent-orchestrator',
+    tools: [...memoryTools.write, reload_harness]
+  });
+
   const coreExtension = defineExtension({
     name: 'agent-core',
     sections: [
@@ -126,17 +135,17 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       )
     ],
     tools: [
-      ...createMemoryTools(() => harnessRef, DATA_DIR),
+      ...memoryTools.read,
       // Read-only file inspection helper marked replay-safe; bash/write/edit stay unsafe.
       { ...createReadTool(), replay: 'safe' as const },
-      list_artifacts,
-      reload_harness
+      list_artifacts
     ]
   });
 
   registry.install(CodingTools);
   registry.install(soulExtension);
   registry.install(coreExtension);
+  registry.install(orchestratorExtension);
   const loadedExtensions = await loadWorkspaceExtensions(registry, WORKSPACE_DIR);
   for (const error of loadedExtensions.errors) console.error(`[agent] workspace extension failed: ${error}`);
 

@@ -42,6 +42,7 @@ type SpecialistSpec = {
 // Extension references are stored by name; configure() resolves them against the registry.
 // Must match app/src/lib/server/agent/harness.ts.
 const HEALTH_SOUL_EXTENSION: Extension = { name: 'agent-soul' };
+const ORCHESTRATOR_ONLY_EXTENSION: Extension = { name: 'agent-orchestrator' };
 const HEALTH_RESEARCH_EXTENSION: Extension = { name: 'health-research' };
 const HEALTH_CODEMODE_EXTENSION: Extension = { name: 'codemode' };
 const HEALTH_CHARTS_EXTENSION: Extension = { name: 'health-charts' };
@@ -211,9 +212,15 @@ function defineSpecialistTool(spec: SpecialistSpec) {
           ownership: { kind: 'task', taskId: api.taskId }
         });
         // configure() replaces the inherited extensions edit wholesale. Children remove
-        // agent-soul (their instructions are authoritative) and health-subagents (no
-        // recursion); expert/coach replace the research removal so research stays available.
-        const removeExtensions: Extension[] = [healthExtension, HEALTH_SOUL_EXTENSION];
+        // agent-soul (their instructions are authoritative), health-subagents (no
+        // recursion), and the orchestrator-only capability set (profile-memory writes
+        // and harness reload); expert/coach replace the research removal so research
+        // stays available.
+        const removeExtensions: Extension[] = [
+          healthExtension,
+          HEALTH_SOUL_EXTENSION,
+          ORCHESTRATOR_ONLY_EXTENSION
+        ];
         if (spec.removeCodingTools) removeExtensions.push(CodingTools);
         if (!spec.allowResearch) removeExtensions.push(HEALTH_RESEARCH_EXTENSION);
         if (!spec.allowCodemode) removeExtensions.push(HEALTH_CODEMODE_EXTENSION);
