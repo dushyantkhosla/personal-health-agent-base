@@ -37,7 +37,10 @@ const ENV_KEYS_TO_RESET = [
   'NODE_ENV'
 ];
 
-/** @returns {{ root: string, dataDir: string, workspaceDir: string }} */
+/**
+ * @param {{ copyWorkspace?: boolean }} [options]
+ * @returns {{ root: string, dataDir: string, workspaceDir: string }}
+ */
 function createTempLayout(options = {}) {
   const { copyWorkspace = true } = options;
   const root = mkdtempSync(join(tmpdir(), 'pha-test-'));
@@ -267,13 +270,19 @@ function waitForExit(server, timeoutMs) {
  * }} [options]
  */
 export async function startTestServer(options = {}) {
-  const externalLayout = options.workspaceDir !== undefined || options.dataDir !== undefined;
-  if (externalLayout && (!options.workspaceDir || !options.dataDir)) {
-    throw new Error('startTestServer requires both workspaceDir and dataDir for a shared layout.');
+  const { workspaceDir, dataDir } = options;
+  let externalLayout = false;
+  /** @type {{ root: string, dataDir: string, workspaceDir: string }} */
+  let temp;
+  if (workspaceDir !== undefined || dataDir !== undefined) {
+    if (!workspaceDir || !dataDir) {
+      throw new Error('startTestServer requires both workspaceDir and dataDir for a shared layout.');
+    }
+    externalLayout = true;
+    temp = { root: dirname(workspaceDir), dataDir, workspaceDir };
+  } else {
+    temp = createTempLayout({ copyWorkspace: options.copyWorkspace });
   }
-  const temp = externalLayout
-    ? { root: dirname(options.workspaceDir), dataDir: options.dataDir, workspaceDir: options.workspaceDir }
-    : createTempLayout({ copyWorkspace: options.copyWorkspace });
   if (typeof options.prepareWorkspace === 'function') {
     await options.prepareWorkspace(temp.workspaceDir);
   }

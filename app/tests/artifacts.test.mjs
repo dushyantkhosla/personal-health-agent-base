@@ -22,6 +22,7 @@ function requestArtifact(path, search = '') {
 
 before(async () => {
   server = await startTestServer({
+    copyWorkspace: false,
     env: {
       PWA_AUTH_TOKEN: TOKEN,
       MODEL_PROVIDER: 'openai',
