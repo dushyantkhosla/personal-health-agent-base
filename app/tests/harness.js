@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -43,6 +43,14 @@ function createTempLayout() {
   const dataDir = join(root, 'data');
   const workspaceDir = join(root, 'workspace');
   cpSync(REPO_WORKSPACE_DIR, workspaceDir, { recursive: true });
+  // Workspace extensions import the shared chart-spec validator from ../../app/src/lib,
+  // matching the runtime image layout (/app and /workspace under the same root).
+  const sharedLibDir = join(root, 'app', 'src', 'lib');
+  mkdirSync(sharedLibDir, { recursive: true });
+  copyFileSync(
+    join(REPO_DIR, 'app', 'src', 'lib', 'chart-spec.ts'),
+    join(sharedLibDir, 'chart-spec.ts')
+  );
   return { root, dataDir, workspaceDir };
 }
 
