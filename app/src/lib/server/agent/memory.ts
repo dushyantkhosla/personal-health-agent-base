@@ -106,12 +106,12 @@ function entryDocument(entry: EntryRecord): { text: string; role: string; timest
 async function latestConversationEntries(
   harness: Harness,
   context: Context,
-  conversationId?: number
+  conversationId?: ConversationRecord['id']
 ): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>> {
   if (conversationId !== undefined) {
     // Scoped searches only inspect the requested conversation; never scan unrelated transcripts.
     return harness.commit(async (tx) => {
-      const id = conversationId as ConversationRecord['id'];
+      const id = conversationId;
       if (!(await tx.conversation(id))) return [];
       const latest = await tx.latestEntryId(id);
       return latest === undefined ? [] : [{ id, latest }];
@@ -140,7 +140,7 @@ async function indexNewEntries(
   db: DatabaseSync,
   statements: HistoryStatements,
   context: Context,
-  conversationId?: number
+  conversationId?: ConversationRecord['id']
 ): Promise<void> {
   for (const { id, latest } of await latestConversationEntries(harness, context, conversationId)) {
     if (latest === undefined) continue;
@@ -190,7 +190,7 @@ function ftsQuery(query: string): string {
 export async function searchHistory(
   harness: Harness,
   dataDir: string,
-  args: { query: string; conversationId?: number; since?: string; limit?: number },
+  args: { query: string; conversationId?: ConversationRecord['id']; since?: string; limit?: number },
   context: Context
 ): Promise<string> {
   const match = ftsQuery(args.query);
@@ -310,7 +310,15 @@ export function createMemoryTools(
     execute: async (args, _api, context) => {
       const harness = getHarness();
       if (!harness) throw new Error('Agent harness is not ready yet.');
-      return { output: [{ type: 'text', text: await searchHistory(harness, dataDir, args, context) }] };
+      const conversationId = args.conversationId as ConversationRecord['id'] | undefined;
+      return {
+        output: [
+          {
+            type: 'text',
+            text: await searchHistory(harness, dataDir, { ...args, conversationId }, context)
+          }
+        ]
+      };
     }
   });
 
