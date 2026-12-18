@@ -5,7 +5,8 @@
   import ToolResultRow from '$lib/components/ToolResultRow.svelte';
   import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
   import { chartFromDetails, extractVegaLiteSpecs } from '$lib/charts';
-  import { messageText, visibleTranscriptEntries } from '$lib/messages';
+  import { visibleTranscriptEntries } from '$lib/messages';
+  import { plainText } from '$lib/transcript-projection.ts';
   import type { ResolvedTheme } from '$lib/theme';
   import { Badge } from '$lib/components/ui/badge';
   import { Separator } from '$lib/components/ui/separator';
@@ -59,7 +60,7 @@
 
   let messagesEl: HTMLDivElement | undefined = $state();
 
-  const liveText = $derived(messageText(liveMessage ?? undefined));
+  const liveText = $derived(plainText(liveMessage?.content));
   const visibleEntries = $derived(visibleTranscriptEntries(view?.entries ?? []));
 
   $effect(() => {
@@ -73,7 +74,7 @@
 </script>
 
 {#snippet assistantMessage(message: Message, streaming: boolean)}
-  {@const text = messageText(message)}
+  {@const text = plainText(message.content)}
   {@const charts = !streaming ? extractVegaLiteSpecs(text) : []}
   <div class="min-w-0 space-y-2">
     {#if text}
@@ -125,7 +126,7 @@
   {:else if message?.role === 'user'}
     <div class="flex justify-end gap-2.5">
       <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
-        <div class="whitespace-pre-wrap break-words">{messageText(message)}</div>
+        <div class="whitespace-pre-wrap break-words">{plainText(message.content)}</div>
       </div>
       <div class="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground sm:flex">
         <User class="h-3.5 w-3.5" />

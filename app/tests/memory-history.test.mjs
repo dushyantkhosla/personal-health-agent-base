@@ -137,6 +137,44 @@ function poisonUnrelatedConversations(realHarness, allowedId) {
   };
 }
 
+test('history indexing preserves indexed text for structured message content', async () => {
+  const historyDir = join(caseDir, 'history');
+  const conversation = await harness.commit(
+    (tx) => tx.createConversation({ ownership: { kind: 'ownerless' } }),
+    BACKGROUND_CONTEXT
+  );
+  await harness.commit(
+    (tx) =>
+      tx.appendEntry(conversation.id, {
+        kind: 'test.message',
+        model: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'text', text: '  alpha  ' },
+              { type: 'thinking', thinking: 'quiet reasoning' },
+              { type: 'text', text: '' },
+              { type: 'toolCall', name: 'search_history', arguments: { query: 'beta' } },
+              { type: 'image', source: { type: 'base64', data: 'abc' } },
+              { type: 'unknown', text: 'ignored' }
+            ],
+            timestamp: 1_700_000_200_000
+          }
+        ]
+      }),
+    BACKGROUND_CONTEXT
+  );
+
+  const output = await searchHistory(harness, historyDir, { query: 'reasoning' }, BACKGROUND_CONTEXT);
+  assert.match(output, new RegExp(`conversation=${conversation.id}\\b`));
+  assert.match(output, /role=assistant/);
+  assert.match(output, /\[reasoning\]/);
+  assert.equal(
+    withHistoryDb(historyDir, (db) => db.prepare('SELECT content FROM history_fts').get().content),
+    '  alpha  \nquiet reasoning\n[tool search_history] {"query":"beta"}\n[image]'
+  );
+});
+
 test('scoped search returns only the requested conversation and indexes no unrelated conversation', async () => {
   const historyDir = join(caseDir, 'history');
   const targetId = await seedConversation([
