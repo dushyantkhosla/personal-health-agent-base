@@ -21,7 +21,7 @@ const MIME: Record<string, string> = {
 };
 
 export const GET: RequestHandler = async ({ params, url }) => {
-  const target = resolveArtifactPath(params.path);
+  const target = await resolveArtifactPath(params.path);
   if (!target) return json({ error: 'Invalid path' }, { status: 400 });
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {

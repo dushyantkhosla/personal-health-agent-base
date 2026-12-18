@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -80,6 +80,15 @@ before(async () => {
   await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
   await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await writeFile(join(artifacts, 'empty.txt'), '');
+  await mkdir(join(artifacts, 'nested', 'deep'), { recursive: true });
+  await writeFile(join(artifacts, 'nested', 'deep', 'inner.txt'), 'nested content\n');
+  await symlink(join(artifacts, 'nested', 'deep', 'inner.txt'), join(artifacts, 'inside-link.txt'));
+  await symlink(join(artifacts, 'report.html'), join(artifacts, 'inside-html-link.txt'));
+  const outside = join(tempDir, 'outside');
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, 'secret.txt'), 'outside secret\n');
+  await symlink(join(outside, 'secret.txt'), join(artifacts, 'escape.txt'));
+  await symlink(outside, join(artifacts, 'escape-dir'));
   const large = await open(join(artifacts, 'large.bin'), 'w');
   const largeChunk = Buffer.alloc(1024 * 1024, 0x61);
   for (let i = 0; i < LARGE_ARTIFACT_BYTES / largeChunk.length; i++) {
@@ -242,5 +251,54 @@ test('ordinary artifacts keep inline and download behavior', async () => {
       `${name}?inline=1 disposition`
     );
     await inline.body?.cancel();
+  }
+});
+
+test('symlinks inside artifacts pointing outside are refused', async () => {
+  for (const path of ['escape.txt', 'escape-dir/secret.txt']) {
+    const response = await requestArtifact(path);
+    assert.equal(response.status, 400, `${path} should be refused`);
+    const body = await response.json();
+    assert.equal(body.error, 'Invalid path');
+  }
+});
+
+test('symlinks inside artifacts that stay inside are allowed with resolved target metadata', async () => {
+  const text = await requestArtifact('inside-link.txt');
+  assert.equal(text.status, 200);
+  assert.equal(await text.text(), 'nested content\n');
+  assert.equal(text.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+  const html = await requestArtifact('inside-html-link.txt', '?inline=1');
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(html.headers.get('content-disposition') ?? '', /^attachment;/);
+  await html.body?.cancel();
+});
+
+test('ordinary nested artifact paths keep working', async () => {
+  const response = await requestArtifact('nested/deep/inner.txt');
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'nested content\n');
+});
+
+test('lexical traversal attempts are refused', async () => {
+  const attempts = [
+    '..%2F..%2Foutside%2Fsecret.txt',
+    '%2e%2e%2f%2e%2e%2foutside%2fsecret.txt',
+    'nested%2F..%2F..%2F..%2Foutside%2Fsecret.txt',
+    '%2e%2e/%2e%2e/outside/secret.txt'
+  ];
+  for (const attempt of attempts) {
+    const response = await requestArtifact(attempt);
+    assert.ok(
+      response.status === 400 || response.status === 404,
+      `${attempt} should be refused, got ${response.status}`
+    );
+    const text = await response.text();
+    if (response.status === 400) {
+      assert.equal(JSON.parse(text).error, 'Invalid path');
+    }
+    assert.ok(!text.includes('outside secret'), `${attempt} must not leak contents`);
   }
 });
