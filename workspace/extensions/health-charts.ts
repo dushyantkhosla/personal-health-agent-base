@@ -2,86 +2,25 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str, unknown as anyValue } from '@earendil-works/pi-schema';
+import { validateVegaLiteShape } from '../../app/src/lib/chart-spec';
 
 /**
  * Declarative Vega-Lite v6 chart publishing for the Data Science specialist.
  *
  * The specialist writes plain JSON Vega-Lite v6 specs (with inline data.values)
- * and this tool validates the local contract, stores the spec under
+ * and this tool validates the shared local contract, stores the spec under
  * /workspace/artifacts/charts/<slug>.vl.json, and returns the spec in `details`
  * so the PWA chat UI can validate it against the official Vega-Lite schema and
  * draw the chart inline.
  */
 
-// Keep the local shape checks below in sync with app/src/lib/charts.ts (workspace
-// extensions cannot import `$lib`, and the runtime image does not ship app/src).
 const WORKSPACE_DIR = process.env.WORKSPACE_DIR || '/workspace';
 const CHARTS_DIR = join(WORKSPACE_DIR, 'artifacts', 'charts');
-const MAX_SPEC_BYTES = 250_000;
-const VEGA_LITE_V6_SCHEMA_RE = /^https:\/\/vega\.github\.io\/schema\/vega-lite\/v6(?:\.\d+)?\.json$/;
-const BLOCKED_KEYS = new Set(['url', 'href', 'usermeta', 'loader']);
 
 type JsonObject = Record<string, unknown>;
 
 function isPlainObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
-function findBlockedKey(value: unknown, path: string): string | undefined {
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      const found = findBlockedKey(value[i], `${path}[${i}]`);
-      if (found) return found;
-    }
-    return undefined;
-  }
-  if (!isPlainObject(value)) return undefined;
-  for (const [key, child] of Object.entries(value)) {
-    if (BLOCKED_KEYS.has(key.toLowerCase())) return `${path}.${key}`;
-    const found = findBlockedKey(child, `${path}.${key}`);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function validateSpecShape(spec: unknown): asserts spec is JsonObject {
-  if (!isPlainObject(spec)) throw new Error('`spec` must be a Vega-Lite v6 JSON object.');
-  const schema = spec.$schema;
-  if (typeof schema !== 'string' || !VEGA_LITE_V6_SCHEMA_RE.test(schema)) {
-    throw new Error(
-      '`spec.$schema` must be "https://vega.github.io/schema/vega-lite/v6.json" (Vega-Lite version 6).'
-    );
-  }
-  const data = spec.data;
-  if (!isPlainObject(data)) {
-    throw new Error('`spec.data` must be an object with inline `values`.');
-  }
-  if (data.url !== undefined) throw new Error('External `data.url` is not allowed; use inline `data.values`.');
-  if (!Array.isArray(data.values) || data.values.length === 0) {
-    throw new Error('`spec.data.values` must be a non-empty array of inline data objects.');
-  }
-  const mark = spec.mark;
-  const validMark =
-    (typeof mark === 'string' && mark.trim().length > 0) || (isPlainObject(mark) && typeof mark.type === 'string');
-  if (!validMark) throw new Error('`spec.mark` must be a non-empty string or a mark object with `type`.');
-  if (!isPlainObject(spec.encoding) || Object.keys(spec.encoding).length === 0) {
-    throw new Error('`spec.encoding` must be a non-empty object describing the visual channels.');
-  }
-  const blocked = findBlockedKey(spec, 'spec');
-  if (blocked) {
-    throw new Error(
-      `Disallowed key ${blocked}: chart specs must be self-contained with inline data.values (no url/href/usermeta/loader).`
-    );
-  }
-  let bytes: number;
-  try {
-    bytes = Buffer.byteLength(JSON.stringify(spec), 'utf8');
-  } catch {
-    throw new Error('`spec` is not JSON-serializable.');
-  }
-  if (bytes > MAX_SPEC_BYTES) {
-    throw new Error(`Chart spec is too large (${bytes} bytes; max ${MAX_SPEC_BYTES}). Reduce data points.`);
-  }
 }
 
 function slugify(value: string): string {
@@ -130,9 +69,10 @@ const publish_chart = defineTool({
     const raw = args as { name?: string; title?: unknown; spec?: unknown };
     const name = raw.name?.trim() ?? '';
     if (!name) throw new Error('Chart `name` must not be empty.');
-    validateSpecShape(raw.spec);
+    const shape = validateVegaLiteShape(raw.spec);
+    if (!shape.valid) throw new Error(shape.error);
 
-    const spec: JsonObject = { ...raw.spec };
+    const spec: JsonObject = { ...shape.spec };
     const title =
       (typeof raw.title === 'string' && raw.title.trim()) ||
       (typeof spec.title === 'string' && spec.title.trim()) ||
