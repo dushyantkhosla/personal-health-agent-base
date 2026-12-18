@@ -116,14 +116,14 @@ npm start
   1. Looks up an existing child with `scanConversations({ ownerTaskId: api.taskId })` and, if absent,
      creates exactly one with `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })`
      and configures it in the same commit via `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })`.
-     The `health-subagents` extension and the separate orchestrator-only `agent-soul` extension are
-     removed from every child so it cannot recursively invoke other health specialists and the
-     orchestrator soul is not injected into specialist turns; expert/coach also lose `CodingTools`,
-     `health-python`, `health-runner`, `codemode`, and `health-charts` and keep read-only core tools
-     plus `health-research`. The data-science child keeps `CodingTools`, gets the `run_python` Monty
-     sandbox, the `run_data_python` data-science runner, the `codemode` JS sandbox, and
-     `health-charts`, and
-     removes `health-research`.
+     The `health-subagents` extension and the separate orchestrator-only `agent-soul` and
+     `agent-orchestrator` extensions are removed from every child. This prevents recursive
+     specialisation and keeps the orchestrator soul, profile-memory writes (`remember`/`forget`),
+     and `reload_harness` physically unavailable to specialists. Expert/coach also lose
+     `CodingTools`, `health-python`, `health-runner`, `codemode`, and `health-charts` and keep
+     read-only core tools plus `health-research`. The data-science child keeps `CodingTools`, gets
+     the `run_python` Monty sandbox, the `run_data_python` data-science runner, the `codemode` JS
+     sandbox, and `health-charts`, and removes `health-research`.
   2. Submits the assignment with deterministic `requestId: health-subagent:${api.taskId}` and waits
      for settlement. Replays after a crash reuse the same child and submission, which is why the
      tool is marked `replay: "safe"`.
@@ -308,7 +308,8 @@ SvelteKit adapter-node — one Node process :3000
    └─ Pi Durable Harness (sole owner of /data/agent.sqlite)
         ├─ CodingTools (read/write/edit/bash) via NodeExecutionEnv({ cwd: /workspace })
         ├─ agent-soul extension: soul section (orchestrator only; removed from specialist children)
-        ├─ agent-core extension: discovery + current_state + memory tools
+        ├─ agent-core extension: discovery + current_state + read-only memory/history/artifact tools
+        ├─ agent-orchestrator extension: remember/forget + reload_harness (removed from specialist children)
         ├─ health-subagents extension: 3 specialist tools -> task-owned child conversations
         ├─ health-research extension: allowlisted NHS/CDC/Wikipedia search + fetch
         ├─ health-python extension: Monty Python sandbox (DS child only)
@@ -339,8 +340,8 @@ process against the same `/data` volume. The BFF and Harness share one Node proc
 ### Lean Pi Durable glue layer
 
 - **`harness.ts`** opens `openNodeSqliteStorage("/data/agent.sqlite")`, registers `CodingTools` plus
-  the `agent-core` extension, loads workspace extensions, resumes interrupted work with
-  `harness.resume()`, and handles graceful shutdown. Tools execute through
+  the `agent-soul`, `agent-core`, and `agent-orchestrator` extensions, loads workspace extensions,
+  resumes interrupted work with `harness.resume()`, and handles graceful shutdown. Tools execute through
   `NodeExecutionEnv({ cwd: "/workspace" })` with `/workspace/bin` on `PATH`.
 - **`discovery.ts`** scans on every model turn (sections are re-rendered before each request):
   - `/workspace/soul.md` → `<soul>`
@@ -362,7 +363,8 @@ process against the same `/data` volume. The BFF and Harness share one Node proc
      constraints, routines, communication style) and call `remember` itself without the user asking;
      superseded facts are updated by reusing the item id (or `forget` + `remember`). It stores only
      durable profile facts, never transient symptoms, chat logs, tool outputs, speculation, secrets,
-     or sensitive identifiers. Specialists may read `current_state` but must not modify it.
+     or sensitive identifiers. Specialists can read `current_state` but lack `remember`/`forget`
+     because the orchestrator-only extension is removed from every child.
 - **`loader.ts`** imports `/workspace/extensions/*.ts|js` at startup and installs their default
   export(s) into the Pi Durable `ExtensionRegistry`.
 

@@ -215,9 +215,14 @@ export async function searchHistory(
   ).join('\n');
 }
 
-/* Tools: remember/forget are side-effecting (default unsafe replay); search_history is read-only. */
-
-export function createMemoryTools(getHarness: () => Harness | undefined, dataDir: string): ToolRegistration[] {
+/**
+ * Tools split by capability: remember/forget write profile memory and belong to
+ * the orchestrator-only extension; search_history is read-only and stays in core.
+ */
+export function createMemoryTools(
+  getHarness: () => Harness | undefined,
+  dataDir: string
+): { write: ToolRegistration[]; read: ToolRegistration[] } {
   const remember = defineTool({
     name: 'remember',
     description:
@@ -295,5 +300,5 @@ export function createMemoryTools(getHarness: () => Harness | undefined, dataDir
     }
   });
 
-  return [remember, forget, search_history];
+  return { write: [remember, forget], read: [search_history] };
 }
