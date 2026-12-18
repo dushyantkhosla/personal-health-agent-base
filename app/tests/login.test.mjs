@@ -182,3 +182,57 @@ test('rotating PWA_AUTH_TOKEN invalidates existing session cookies', async () =>
     await stopServer(second);
   }
 });
+
+test('repeated failed logins from one source are throttled with a clear refusal', async () => {
+  const source = '198.51.100.10';
+  for (let attempt = 1; attempt <= THROTTLE_MAX_FAILURES; attempt += 1) {
+    const result = await login(mainServer.baseUrl, `wrong-${attempt}`, source);
+    assert.equal(result.status, 401, `failure #${attempt} should be rejected normally`);
+    assert.equal(result.body.error, 'Invalid access token');
+  }
+
+  const blockedWrong = await login(mainServer.baseUrl, 'wrong-after-threshold', source);
+  assert.equal(blockedWrong.status, 429);
+  assert.match(blockedWrong.body.error, /too many failed login attempts/i);
+  assert.equal(Number(blockedWrong.headers.get('retry-after')), blockedWrong.body.retryAfterSeconds);
+  assert.ok(blockedWrong.body.retryAfterSeconds >= 1);
+
+  const blockedCorrect = await login(mainServer.baseUrl, TOKEN, source);
+  assert.equal(blockedCorrect.status, 429, 'throttled source stays refused until the window expires');
+});
+
+test('throttling one source does not block correct login from other sources', async () => {
+  const throttledSource = '198.51.100.20';
+  for (let attempt = 1; attempt <= THROTTLE_MAX_FAILURES; attempt += 1) {
+    assert.equal(
+      (await login(mainServer.baseUrl, `wrong-${attempt}`, throttledSource)).status,
+      401
+    );
+  }
+  assert.equal((await login(mainServer.baseUrl, TOKEN, throttledSource)).status, 429);
+
+  const otherLogin = await login(mainServer.baseUrl, TOKEN, '198.51.100.21');
+  assert.equal(otherLogin.status, 200);
+  assert.match(otherLogin.sessionCookie ?? '', /^agent_session=/);
+  assert.equal((await getArtifacts(mainServer.baseUrl, otherLogin.sessionCookie)).status, 200);
+});
+
+test('throttled source recovers after the throttle window expires', async () => {
+  const source = '198.51.100.30';
+  for (let attempt = 1; attempt <= THROTTLE_MAX_FAILURES; attempt += 1) {
+    assert.equal(
+      (await login(mainServer.baseUrl, `wrong-${attempt}`, source)).status,
+      401
+    );
+  }
+  assert.equal((await login(mainServer.baseUrl, TOKEN, source)).status, 429);
+
+  await new Promise((resolve) => setTimeout(resolve, THROTTLE_WINDOW_MS + 100));
+
+  const recovered = await login(mainServer.baseUrl, TOKEN, source);
+  assert.equal(recovered.status, 200);
+  assert.equal((await getArtifacts(mainServer.baseUrl, recovered.sessionCookie)).status, 200);
+
+  const laterWrong = await login(mainServer.baseUrl, 'wrong-after-recovery', source);
+  assert.equal(laterWrong.status, 401, 'a successful login resets the failure window');
+});
