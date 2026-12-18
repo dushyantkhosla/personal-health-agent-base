@@ -214,7 +214,7 @@ Local production verification without Docker (from the repo root):
 cd app
 npm run check       # must report 0 errors
 npm run build
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=opencode-go MODEL_ID=deepseek-v4.1-flash \
 OPENCODE_API_KEY=... \
 WORKSPACE_DIR="$(cd .. && pwd)/workspace" \
@@ -227,7 +227,7 @@ npm start
 End-to-end API/SSE check (second terminal):
 
 ```bash
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 BASE=http://localhost:3001
 CID=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" $BASE/api/conversations | jq -r .id)
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
@@ -422,7 +422,7 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${PORT:-3001}:3000"
+      - "${HOST_BIND_IP:-127.0.0.1}:${PORT:-3001}:3000"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -430,7 +430,7 @@ services:
       PUBLIC_URL: http://localhost:${PORT:-3001}
       WORKSPACE_DIR: /workspace
       DATA_DIR: /data
-      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-dev-token-change-me}
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}
       AGENT_NAME: ${AGENT_NAME:-Career Agent}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
       MODEL_ID: ${MODEL_ID:-gpt-4o-mini}
