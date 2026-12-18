@@ -80,6 +80,10 @@ before(async () => {
   await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
   await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await writeFile(join(artifacts, 'empty.txt'), '');
+  await mkdir(join(artifacts, 'nested', 'deep'), { recursive: true });
+  await writeFile(join(artifacts, 'nested', 'deep', 'inner.txt'), 'nested content\n');
+  await symlink(join(artifacts, 'nested', 'deep', 'inner.txt'), join(artifacts, 'inside-link.txt'));
+  await symlink(join(artifacts, 'report.html'), join(artifacts, 'inside-html-link.txt'));
   const outside = join(tempDir, 'outside');
   await mkdir(outside, { recursive: true });
   await writeFile(join(outside, 'secret.txt'), 'outside secret\n');
@@ -257,4 +261,17 @@ test('symlinks inside artifacts pointing outside are refused', async () => {
     const body = await response.json();
     assert.equal(body.error, 'Invalid path');
   }
+});
+
+test('symlinks inside artifacts that stay inside are allowed with resolved target metadata', async () => {
+  const text = await requestArtifact('inside-link.txt');
+  assert.equal(text.status, 200);
+  assert.equal(await text.text(), 'nested content\n');
+  assert.equal(text.headers.get('content-type'), 'text/plain; charset=utf-8');
+
+  const html = await requestArtifact('inside-html-link.txt', '?inline=1');
+  assert.equal(html.status, 200);
+  assert.equal(html.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.match(html.headers.get('content-disposition') ?? '', /^attachment;/);
+  await html.body?.cancel();
 });
