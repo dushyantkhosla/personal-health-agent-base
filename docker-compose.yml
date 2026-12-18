@@ -8,8 +8,9 @@ services:
     init: true
     restart: unless-stopped
     ports:
+      # Loopback-only by default; set HOST_BIND_IP=0.0.0.0 to expose beyond this machine.
       # Host port is configurable via PORT (default 3001); the server always listens on 3000 inside.
-      - "${PORT:-3001}:3000"
+      - "${HOST_BIND_IP:-127.0.0.1}:${PORT:-3001}:3000"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -17,7 +18,8 @@ services:
       PUBLIC_URL: http://localhost:${PORT:-3001}
       WORKSPACE_DIR: /workspace
       DATA_DIR: /data
-      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-dev-token-change-me}
+      # Required: the server refuses to start if unset or still the old public default.
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}
       AGENT_NAME: ${AGENT_NAME:-Personal Health Agent}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-}
       MODEL_ID: ${MODEL_ID:-}
