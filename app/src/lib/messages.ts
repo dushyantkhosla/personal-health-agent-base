@@ -1,19 +1,5 @@
-import type { ContentBlock, EntryRecord, Message } from '$lib/types';
-
-function blocks(message: Message | undefined): ContentBlock[] {
-  if (!message || !Array.isArray(message.content)) return [];
-  return message.content.filter((block): block is ContentBlock => Boolean(block) && typeof block === 'object');
-}
-
-export function messageText(message: Message | undefined): string {
-  if (!message) return '';
-  if (typeof message.content === 'string') return message.content;
-  return blocks(message)
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text ?? '')
-    .join('\n')
-    .trim();
-}
+import type { EntryRecord, Message } from '$lib/types';
+import { plainText } from './transcript-projection.ts';
 
 export function inboxText(item: { content?: unknown }): string {
   const content = item.content;
@@ -32,7 +18,7 @@ export function visibleTranscriptEntries(entries: ReadonlyArray<EntryRecord>): E
     if (entry.kind === 'pi.system') return false;
     const message = entry.model?.[0];
     if (message?.role === 'assistant') {
-      return Boolean(messageText(message) || message.errorMessage);
+      return Boolean(plainText(message.content) || message.errorMessage);
     }
     return true;
   });
@@ -40,7 +26,7 @@ export function visibleTranscriptEntries(entries: ReadonlyArray<EntryRecord>): E
 
 export function toolResultText(message: Message | undefined): string {
   if (!message) return '';
-  const raw = messageText(message) || (typeof message.content === 'string' ? message.content : '');
+  const raw = plainText(message.content);
   const text = raw
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
