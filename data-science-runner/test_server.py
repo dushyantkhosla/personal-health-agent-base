@@ -152,6 +152,51 @@ class RunnerHTTPTest(unittest.TestCase):
         self._wait_for_active_runs(0)
         self.assertEqual(self.health().get("status"), "ok")
 
+    def test_health_reports_service_and_concurrency(self) -> None:
+        health = self.health()
+        self.assertEqual(health.get("status"), "ok")
+        self.assertEqual(health.get("service"), "data-science-runner")
+        self.assertIsInstance(health.get("health_data_dir"), bool)
+        self.assertEqual(health.get("max_concurrent_runs"), 2)
+        self.assertEqual(health.get("active_runs"), 0)
+        self.assertEqual(
+            set(health.get("packages", {})),
+            {"pandas", "numpy", "scipy", "statsmodels", "scikit-learn"},
+        )
+
+    def test_unauthorized_rejected(self) -> None:
+        for token in (None, "wrong-token"):
+            with self.subTest(token=token):
+                status, payload = self.request(
+                    "POST",
+                    "/run",
+                    payload={"code": "print('should not run')"},
+                    token=token,
+                )
+                self.assertEqual(status, 401, payload)
+                self.assertFalse(payload.get("ok"))
+                self.assertIn("unauthorized", payload.get("error", "").lower())
+        self.assertEqual(self.health().get("active_runs"), 0)
+
+    def test_oversized_code_rejected(self) -> None:
+        oversized = "a" * (200 * 1024 + 1)
+        status, payload = self.run_code(oversized)
+        self.assertEqual(status, 413, payload)
+        self.assertFalse(payload.get("ok"))
+        self.assertIn("too large", payload.get("error", "").lower())
+
+    def test_sequential_jobs_unaffected(self) -> None:
+        for code, expected in (("print(6 * 7)", "42\n"), ("print('second')", "second\n")):
+            with self.subTest(code=code):
+                status, payload = self.run_code(code)
+                self.assertEqual(status, 200, payload)
+                self.assertTrue(payload.get("ok"), payload)
+                self.assertEqual(payload.get("exit_code"), 0)
+                self.assertFalse(payload.get("timed_out"))
+                self.assertEqual(payload.get("stdout"), expected)
+                self.assertEqual(self.health().get("active_runs"), 0)
+        self.assertEqual(self.health().get("status"), "ok")
+
 
 if __name__ == "__main__":
     unittest.main()
