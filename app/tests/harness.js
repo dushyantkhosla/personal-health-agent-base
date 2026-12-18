@@ -38,11 +38,16 @@ const ENV_KEYS_TO_RESET = [
 ];
 
 /** @returns {{ root: string, dataDir: string, workspaceDir: string }} */
-function createTempLayout() {
+function createTempLayout(options = {}) {
+  const { copyWorkspace = true } = options;
   const root = mkdtempSync(join(tmpdir(), 'pha-test-'));
   const dataDir = join(root, 'data');
   const workspaceDir = join(root, 'workspace');
-  cpSync(REPO_WORKSPACE_DIR, workspaceDir, { recursive: true });
+  if (copyWorkspace) {
+    cpSync(REPO_WORKSPACE_DIR, workspaceDir, { recursive: true });
+  } else {
+    mkdirSync(workspaceDir, { recursive: true });
+  }
   // Workspace extensions import the shared chart-spec validator from ../../app/src/lib,
   // matching the runtime image layout (/app and /workspace under the same root).
   const sharedLibDir = join(root, 'app', 'src', 'lib');
@@ -183,8 +188,9 @@ function delay(ms) {
  * @param {string} baseUrl
  * @param {ReturnType<typeof spawnServer>} server
  * @param {number} [timeoutMs]
+ * @param {boolean} [acceptUnhealthy] Treat any HTTP response as proof the server is up.
  */
-async function waitForReady(baseUrl, server, timeoutMs = 20000) {
+async function waitForReady(baseUrl, server, timeoutMs = 20000, acceptUnhealthy = false) {
   const deadline = Date.now() + timeoutMs;
   /** @type {string} */
   let lastError = '';
@@ -197,6 +203,10 @@ async function waitForReady(baseUrl, server, timeoutMs = 20000) {
     }
     try {
       const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) });
+      if (acceptUnhealthy) {
+        await response.body?.cancel();
+        return undefined;
+      }
       if (response.ok) {
         const body = await response.json();
         if (body?.ready === true) return body;
@@ -248,13 +258,27 @@ function waitForExit(server, timeoutMs) {
  * @param {{
  *   env?: Record<string, string | undefined>,
  *   prepareWorkspace?: (workspaceDir: string) => unknown | Promise<unknown>,
- *   healthTimeoutMs?: number
+ *   beforeStart?: (layout: { root: string, dataDir: string, workspaceDir: string }) => unknown | Promise<unknown>,
+ *   healthTimeoutMs?: number,
+ *   copyWorkspace?: boolean,
+ *   acceptUnhealthy?: boolean,
+ *   workspaceDir?: string,
+ *   dataDir?: string
  * }} [options]
  */
 export async function startTestServer(options = {}) {
-  const temp = createTempLayout();
+  const externalLayout = options.workspaceDir !== undefined || options.dataDir !== undefined;
+  if (externalLayout && (!options.workspaceDir || !options.dataDir)) {
+    throw new Error('startTestServer requires both workspaceDir and dataDir for a shared layout.');
+  }
+  const temp = externalLayout
+    ? { root: dirname(options.workspaceDir), dataDir: options.dataDir, workspaceDir: options.workspaceDir }
+    : createTempLayout({ copyWorkspace: options.copyWorkspace });
   if (typeof options.prepareWorkspace === 'function') {
     await options.prepareWorkspace(temp.workspaceDir);
+  }
+  if (typeof options.beforeStart === 'function') {
+    await options.beforeStart(temp);
   }
   const port = await freePort();
   const env = buildEnv({
@@ -268,10 +292,10 @@ export async function startTestServer(options = {}) {
 
   let health;
   try {
-    health = await waitForReady(baseUrl, server, options.healthTimeoutMs);
+    health = await waitForReady(baseUrl, server, options.healthTimeoutMs, options.acceptUnhealthy);
   } catch (error) {
     await server.stop();
-    removeTempLayout(temp);
+    if (!externalLayout) removeTempLayout(temp);
     throw error;
   }
 
@@ -280,7 +304,7 @@ export async function startTestServer(options = {}) {
     if (stopped) return;
     stopped = true;
     await server.stop();
-    removeTempLayout(temp);
+    if (!externalLayout) removeTempLayout(temp);
   }
 
   /**
@@ -288,7 +312,8 @@ export async function startTestServer(options = {}) {
    * @param {RequestInit & { token?: string | null }} [init]
    */
   async function request(path, init = {}) {
-    const { token = TEST_AUTH_TOKEN, headers, body, ...rest } = init;
+    const defaultToken = options.env?.PWA_AUTH_TOKEN ?? TEST_AUTH_TOKEN;
+    const { token = defaultToken, headers, body, ...rest } = init;
     const finalHeaders = new Headers(headers);
     if (token && !finalHeaders.has('authorization')) {
       finalHeaders.set('authorization', `Bearer ${token}`);
@@ -320,9 +345,10 @@ export async function startTestServer(options = {}) {
     baseUrl,
     port,
     env,
-    token: TEST_AUTH_TOKEN,
+    token: options.env?.PWA_AUTH_TOKEN ?? TEST_AUTH_TOKEN,
     ...temp,
     server,
+    pid: server.child.pid,
     health,
     output: () => server.output(),
     request,

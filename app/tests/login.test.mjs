@@ -1,13 +1,10 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { startTestServer } from './harness.js';
 
-const APP_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOKEN = 'login-test-token';
 const THROTTLE_MAX_FAILURES = 3;
 const THROTTLE_WINDOW_MS = 400;
@@ -15,50 +12,12 @@ const THROTTLE_WINDOW_MS = 400;
 let tempDir;
 let mainServer;
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHealth(server, url, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (server.process.exitCode !== null) {
-      throw new Error(
-        `server exited before becoming ready (code ${server.process.exitCode})\n${server.logs}`
-      );
-    }
-    try {
-      const response = await fetch(`${url}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // Server is still starting.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`server did not become ready in time\n${server.logs}`);
-}
-
 async function startServer({ token = TOKEN, workspaceDir, dataDir } = {}) {
-  const port = await freePort();
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const logs = [];
-  const child = spawn(process.execPath, ['build'], {
-    cwd: APP_DIR,
+  return startTestServer({
+    workspaceDir,
+    dataDir,
     env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
       PWA_AUTH_TOKEN: token,
-      DATA_DIR: dataDir ?? join(tempDir, `data-${port}`),
-      WORKSPACE_DIR: workspaceDir ?? join(tempDir, 'workspace'),
       MODEL_PROVIDER: 'openai',
       MODEL_ID: 'gpt-4o-mini',
       COOKIE_SECURE: 'false',
@@ -66,27 +25,12 @@ async function startServer({ token = TOKEN, workspaceDir, dataDir } = {}) {
       XFF_DEPTH: '1',
       LOGIN_THROTTLE_MAX_FAILURES: String(THROTTLE_MAX_FAILURES),
       LOGIN_THROTTLE_WINDOW_MS: String(THROTTLE_WINDOW_MS)
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
+    }
   });
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk) => logs.push(chunk));
-  child.stderr.on('data', (chunk) => logs.push(chunk));
-  const server = { process: child, baseUrl, logs };
-  await waitForHealth(server, baseUrl);
-  return server;
 }
 
 async function stopServer(server) {
-  if (!server || server.process.exitCode !== null) return;
-  const exited = new Promise((resolve) => server.process.once('exit', resolve));
-  server.process.kill('SIGTERM');
-  const forceKill = setTimeout(() => {
-    if (server.process.exitCode === null) server.process.kill('SIGKILL');
-  }, 5_000);
-  await exited;
-  clearTimeout(forceKill);
+  await server?.stop();
 }
 
 async function login(baseUrl, token, source) {
@@ -121,7 +65,7 @@ before(async () => {
   tempDir = await mkdtemp(join(tmpdir(), 'login-test-'));
   const workspace = join(tempDir, 'workspace');
   await mkdir(join(workspace, 'artifacts'), { recursive: true });
-  mainServer = await startServer({ workspaceDir: workspace });
+  mainServer = await startServer({ workspaceDir: workspace, dataDir: join(tempDir, 'main-data') });
 });
 
 after(async () => {

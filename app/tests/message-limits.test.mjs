@@ -1,79 +1,15 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startTestServer } from './harness.js';
 
-const APP_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOKEN = 'message-limits-test-token';
 const MAX_MESSAGE_CHARS = 32 * 1024;
 const MAX_REQUEST_ID_CHARS = 128;
 
 let server;
-let baseUrl;
-let tempDir;
-let serverLogs = '';
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHealth(url, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) {
-      throw new Error(`server exited before becoming ready (code ${server.exitCode})\n${serverLogs}`);
-    }
-    try {
-      const response = await fetch(`${url}/api/health`);
-      // The configured model is intentionally absent from the catalog, so the
-      // truthful health endpoint reports 503; any health response means the
-      // server is up and ready to validate requests.
-      await response.body?.cancel();
-      if (response.ok || response.status === 503) return;
-    } catch {
-      // Server is still starting.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`server did not become ready in time\n${serverLogs}`);
-}
-
-async function stopServer() {
-  if (!server || server.exitCode !== null) return;
-  const exited = new Promise((resolve) => server.once('exit', resolve));
-  server.kill('SIGTERM');
-  const forceKill = setTimeout(() => {
-    if (server.exitCode === null) server.kill('SIGKILL');
-  }, 5_000);
-  await exited;
-  clearTimeout(forceKill);
-}
-
-async function api(path, init = {}) {
-  return fetch(`${baseUrl}${path}`, {
-    ...init,
-    headers: {
-      authorization: `Bearer ${TOKEN}`,
-      ...(init.body ? { 'content-type': 'application/json' } : {}),
-      ...init.headers
-    }
-  });
-}
 
 async function createConversation() {
-  const response = await api('/api/conversations', { method: 'POST' });
+  const response = await server.request('/api/conversations', { method: 'POST' });
   assert.equal(response.status, 201);
   const body = await response.json();
   assert.equal(typeof body.id, 'number');
@@ -81,49 +17,37 @@ async function createConversation() {
 }
 
 async function submitMessage(conversationId, payload) {
-  return api(`/api/conversations/${conversationId}/messages`, {
+  return server.request(`/api/conversations/${conversationId}/messages`, {
     method: 'POST',
-    body: JSON.stringify(payload)
+    body: payload
   });
 }
 
 async function traceEntries(conversationId) {
-  const response = await api(`/api/conversations/${conversationId}/trace`);
+  const response = await server.request(`/api/conversations/${conversationId}/trace`);
   assert.equal(response.status, 200);
   const body = await response.json();
   return body.entries;
 }
 
 before(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), 'message-limits-test-'));
-  const port = await freePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['build'], {
-    cwd: APP_DIR,
+  server = await startTestServer({
+    // The configured model is intentionally absent from the catalog, so the
+    // truthful health endpoint reports 503; any health response means the
+    // server is up and ready to validate requests.
+    acceptUnhealthy: true,
     env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
       PWA_AUTH_TOKEN: TOKEN,
-      DATA_DIR: join(tempDir, 'data'),
-      WORKSPACE_DIR: join(APP_DIR, '..', 'workspace'),
       // No catalog entry means a run fails before any provider network call.
       MODEL_PROVIDER: 'openai',
       MODEL_ID: 'nonexistent-message-limits-test-model',
       COOKIE_SECURE: 'false'
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
+    }
   });
-  server.stdout.setEncoding('utf8');
-  server.stderr.setEncoding('utf8');
-  server.stdout.on('data', (chunk) => (serverLogs += chunk));
-  server.stderr.on('data', (chunk) => (serverLogs += chunk));
-  await waitForHealth(baseUrl);
 });
 
 after(async () => {
-  await stopServer();
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  await server?.stop();
 });
 
 test('oversized chat message is rejected with a clear 4xx error and is not stored', async () => {

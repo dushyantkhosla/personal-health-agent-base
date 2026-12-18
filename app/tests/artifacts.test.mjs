@@ -1,20 +1,14 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { mkdir, open, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startTestServer } from './harness.js';
 
-const APP_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOKEN = 'artifact-test-token';
 
 let server;
-let baseUrl;
-let tempDir;
-let serverLogs = '';
 const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 const LARGE_ARTIFACT_BYTES = 48 * 1024 * 1024;
 
@@ -22,111 +16,54 @@ function serverRssBytes() {
   return Number(execFileSync('ps', ['-o', 'rss=', '-p', String(server.pid)], { encoding: 'utf8' }).trim()) * 1024;
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHealth(url, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) {
-      throw new Error(`server exited before becoming ready (code ${server.exitCode})\n${serverLogs}`);
-    }
-    try {
-      const response = await fetch(`${url}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // Server is still starting.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`server did not become ready in time\n${serverLogs}`);
-}
-
-async function stopServer() {
-  if (!server || server.exitCode !== null) return;
-  const exited = new Promise((resolve) => server.once('exit', resolve));
-  server.kill('SIGTERM');
-  const forceKill = setTimeout(() => {
-    if (server.exitCode === null) server.kill('SIGKILL');
-  }, 5_000);
-  await exited;
-  clearTimeout(forceKill);
-}
-
 function requestArtifact(path, search = '') {
-  return fetch(`${baseUrl}/api/artifacts/${path}${search}`, {
-    headers: { authorization: `Bearer ${TOKEN}` }
-  });
+  return server.request(`/api/artifacts/${path}${search}`, { token: TOKEN });
 }
 
 before(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), 'artifact-response-test-'));
-  const workspace = join(tempDir, 'workspace');
-  const artifacts = join(workspace, 'artifacts');
-  await mkdir(artifacts, { recursive: true });
-  await writeFile(join(artifacts, 'report.html'), '<!doctype html><title>Report</title>');
-  await writeFile(join(artifacts, 'chart.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-  await writeFile(join(artifacts, 'notes.md'), '# Notes\n');
-  await writeFile(join(artifacts, 'summary.txt'), 'plain text\n');
-  await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
-  await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-  await writeFile(join(artifacts, 'empty.txt'), '');
-  await mkdir(join(artifacts, 'nested', 'deep'), { recursive: true });
-  await writeFile(join(artifacts, 'nested', 'deep', 'inner.txt'), 'nested content\n');
-  await symlink(join(artifacts, 'nested', 'deep', 'inner.txt'), join(artifacts, 'inside-link.txt'));
-  await symlink(join(artifacts, 'report.html'), join(artifacts, 'inside-html-link.txt'));
-  const outside = join(tempDir, 'outside');
-  await mkdir(outside, { recursive: true });
-  await writeFile(join(outside, 'secret.txt'), 'outside secret\n');
-  await symlink(join(outside, 'secret.txt'), join(artifacts, 'escape.txt'));
-  await symlink(outside, join(artifacts, 'escape-dir'));
-  const large = await open(join(artifacts, 'large.bin'), 'w');
-  const largeChunk = Buffer.alloc(1024 * 1024, 0x61);
-  for (let i = 0; i < LARGE_ARTIFACT_BYTES / largeChunk.length; i++) {
-    await large.write(largeChunk);
-  }
-  await large.close();
-
-  const oversized = await open(join(artifacts, 'too-large.bin'), 'w');
-  await oversized.truncate(MAX_ARTIFACT_BYTES + 1);
-  await oversized.close();
-
-  const port = await freePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['build'], {
-    cwd: APP_DIR,
+  server = await startTestServer({
     env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
       PWA_AUTH_TOKEN: TOKEN,
-      DATA_DIR: join(tempDir, 'data'),
-      WORKSPACE_DIR: workspace,
       MODEL_PROVIDER: 'openai',
       MODEL_ID: 'gpt-4o-mini',
       COOKIE_SECURE: 'false'
     },
-    stdio: ['ignore', 'pipe', 'pipe']
+    prepareWorkspace: async (workspace) => {
+      const artifacts = join(workspace, 'artifacts');
+      const tempDir = dirname(workspace);
+      await mkdir(artifacts, { recursive: true });
+      await writeFile(join(artifacts, 'report.html'), '<!doctype html><title>Report</title>');
+      await writeFile(join(artifacts, 'chart.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+      await writeFile(join(artifacts, 'notes.md'), '# Notes\n');
+      await writeFile(join(artifacts, 'summary.txt'), 'plain text\n');
+      await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
+      await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      await writeFile(join(artifacts, 'empty.txt'), '');
+      await mkdir(join(artifacts, 'nested', 'deep'), { recursive: true });
+      await writeFile(join(artifacts, 'nested', 'deep', 'inner.txt'), 'nested content\n');
+      await symlink(join(artifacts, 'nested', 'deep', 'inner.txt'), join(artifacts, 'inside-link.txt'));
+      await symlink(join(artifacts, 'report.html'), join(artifacts, 'inside-html-link.txt'));
+      const outside = join(tempDir, 'outside');
+      await mkdir(outside, { recursive: true });
+      await writeFile(join(outside, 'secret.txt'), 'outside secret\n');
+      await symlink(join(outside, 'secret.txt'), join(artifacts, 'escape.txt'));
+      await symlink(outside, join(artifacts, 'escape-dir'));
+      const large = await open(join(artifacts, 'large.bin'), 'w');
+      const largeChunk = Buffer.alloc(1024 * 1024, 0x61);
+      for (let i = 0; i < LARGE_ARTIFACT_BYTES / largeChunk.length; i++) {
+        await large.write(largeChunk);
+      }
+      await large.close();
+
+      const oversized = await open(join(artifacts, 'too-large.bin'), 'w');
+      await oversized.truncate(MAX_ARTIFACT_BYTES + 1);
+      await oversized.close();
+    }
   });
-  server.stdout.setEncoding('utf8');
-  server.stderr.setEncoding('utf8');
-  server.stdout.on('data', (chunk) => (serverLogs += chunk));
-  server.stderr.on('data', (chunk) => (serverLogs += chunk));
-  await waitForHealth(baseUrl);
 });
 
 after(async () => {
-  await stopServer();
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  await server?.stop();
 });
 
 test('HTML and SVG artifacts are always served as attachments, even when inline is requested', async () => {
@@ -216,7 +153,7 @@ test('large artifacts stream with matching Content-Length without buffering the 
 
 test('artifacts above the 50 MiB cap are refused with a clear 413 response', async () => {
   const response = await requestArtifact('too-large.bin');
-  assert.equal(response.status, 413, `oversized artifact status (logs: ${serverLogs})`);
+  assert.equal(response.status, 413, `oversized artifact status (logs: ${server.output()})`);
   const body = await response.json();
   assert.equal(typeof body.error, 'string');
   assert.match(body.error, /too large/i);

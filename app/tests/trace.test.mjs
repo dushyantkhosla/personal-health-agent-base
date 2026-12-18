@@ -1,73 +1,22 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
+import { startTestServer } from './harness.js';
 
-const APP_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 const TOKEN = 'trace-test-token';
 const SEEDED_ENTRIES = 105;
 
-let server;
-let baseUrl;
-let tempDir;
-let serverLogs = '';
+let app;
 let conversationId;
 let seededEntryIds = [];
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.unref();
-    probe.on('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-async function waitForHealth(url, timeoutMs = 20_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (server.exitCode !== null) {
-      throw new Error(`server exited before becoming ready (code ${server.exitCode})\n${serverLogs}`);
-    }
-    try {
-      const response = await fetch(`${url}/api/health`);
-      if (response.ok) return;
-    } catch {
-      // Server is still starting.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  throw new Error(`server did not become ready in time\n${serverLogs}`);
-}
-
-async function stopServer() {
-  if (!server || server.exitCode !== null) return;
-  const exited = new Promise((resolve) => server.once('exit', resolve));
-  server.kill('SIGTERM');
-  const forceKill = setTimeout(() => {
-    if (server.exitCode === null) server.kill('SIGKILL');
-  }, 5_000);
-  await exited;
-  clearTimeout(forceKill);
-}
-
 function requestTrace(query = '') {
-  return fetch(`${baseUrl}/api/conversations/${conversationId}/trace${query}`, {
-    headers: { authorization: `Bearer ${TOKEN}` }
-  });
+  return app.request(`/api/conversations/${conversationId}/trace${query}`);
 }
 
-async function seedConversation(dataDir, workspace) {
-  process.env.DATA_DIR = dataDir;
-  process.env.WORKSPACE_DIR = workspace;
+async function seedConversation(layout) {
+  process.env.DATA_DIR = layout.dataDir;
+  process.env.WORKSPACE_DIR = layout.workspaceDir;
   process.env.PWA_AUTH_TOKEN = TOKEN;
   process.env.MODEL_PROVIDER = 'openai';
   process.env.MODEL_ID = 'gpt-4o-mini';
@@ -115,39 +64,20 @@ async function seedConversation(dataDir, workspace) {
 }
 
 before(async () => {
-  tempDir = await mkdtemp(join(tmpdir(), 'trace-paging-test-'));
-  const workspace = join(tempDir, 'workspace');
-  await mkdir(workspace, { recursive: true });
-  const dataDir = join(tempDir, 'data');
-  await seedConversation(dataDir, workspace);
-
-  const port = await freePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  server = spawn(process.execPath, ['build'], {
-    cwd: APP_DIR,
+  app = await startTestServer({
+    copyWorkspace: false,
     env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
       PWA_AUTH_TOKEN: TOKEN,
-      DATA_DIR: dataDir,
-      WORKSPACE_DIR: workspace,
       MODEL_PROVIDER: 'openai',
       MODEL_ID: 'gpt-4o-mini',
       COOKIE_SECURE: 'false'
     },
-    stdio: ['ignore', 'pipe', 'pipe']
+    beforeStart: seedConversation
   });
-  server.stdout.setEncoding('utf8');
-  server.stderr.setEncoding('utf8');
-  server.stdout.on('data', (chunk) => (serverLogs += chunk));
-  server.stderr.on('data', (chunk) => (serverLogs += chunk));
-  await waitForHealth(baseUrl);
 });
 
 after(async () => {
-  await stopServer();
-  if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  await app?.stop();
 });
 
 test('trace without a cursor returns the unchanged first 100 entries in ascending order', async () => {
