@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,6 +16,11 @@ let baseUrl;
 let tempDir;
 let serverLogs = '';
 const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
+const LARGE_ARTIFACT_BYTES = 48 * 1024 * 1024;
+
+function serverRssBytes() {
+  return Number(execFileSync('ps', ['-o', 'rss=', '-p', String(server.pid)], { encoding: 'utf8' }).trim()) * 1024;
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -73,6 +79,13 @@ before(async () => {
   await writeFile(join(artifacts, 'summary.txt'), 'plain text\n');
   await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
   await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await writeFile(join(artifacts, 'empty.txt'), '');
+  const large = await open(join(artifacts, 'large.bin'), 'w');
+  const largeChunk = Buffer.alloc(1024 * 1024, 0x61);
+  for (let i = 0; i < LARGE_ARTIFACT_BYTES / largeChunk.length; i++) {
+    await large.write(largeChunk);
+  }
+  await large.close();
 
   const oversized = await open(join(artifacts, 'too-large.bin'), 'w');
   await oversized.truncate(MAX_ARTIFACT_BYTES + 1);
@@ -136,6 +149,60 @@ test('artifact file responses carry a sandboxing Content-Security-Policy header'
     );
     await response.body?.cancel();
   }
+});
+
+test('small artifacts download byte-for-byte identical with matching Content-Length', async () => {
+  const fixtures = {
+    'notes.md': Buffer.from('# Notes\n'),
+    'summary.txt': Buffer.from('plain text\n'),
+    'report.pdf': Buffer.from('%PDF-1.4\n'),
+    'photo.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    'report.html': Buffer.from('<!doctype html><title>Report</title>'),
+    'chart.svg': Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+    'empty.txt': Buffer.alloc(0)
+  };
+
+  for (const [name, expected] of Object.entries(fixtures)) {
+    const response = await requestArtifact(name);
+    assert.equal(response.status, 200, `${name} status`);
+    assert.equal(response.headers.get('content-length'), String(expected.length), `${name} content-length`);
+    const body = Buffer.from(await response.arrayBuffer());
+    assert.deepEqual(body, expected, `${name} bytes`);
+  }
+});
+
+test('large artifacts stream with matching Content-Length without buffering the whole file', async () => {
+  const baselineRss = serverRssBytes();
+  let maxRss = baselineRss;
+  const response = await requestArtifact('large.bin');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-length'), String(LARGE_ARTIFACT_BYTES));
+  maxRss = Math.max(maxRss, serverRssBytes());
+
+  let bytesRead = 0;
+  const hash = createHash('sha256');
+  const reader = response.body.getReader();
+  let chunkCount = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytesRead += value.length;
+    hash.update(value);
+    chunkCount += 1;
+    if (chunkCount % 16 === 0) maxRss = Math.max(maxRss, serverRssBytes());
+  }
+
+  assert.equal(bytesRead, LARGE_ARTIFACT_BYTES, 'bytes actually sent should match Content-Length');
+  assert.equal(
+    hash.digest('hex'),
+    'fcaf3b489c7a30d4914c93ef4cb4cb7e5e59acd52a68285effc8ab9f1d793d92',
+    'large artifact bytes should be intact'
+  );
+  const memoryDelta = maxRss - baselineRss;
+  assert.ok(
+    memoryDelta < LARGE_ARTIFACT_BYTES,
+    `server memory grew by ${memoryDelta} bytes while downloading ${LARGE_ARTIFACT_BYTES} bytes`
+  );
 });
 
 test('artifacts above the 50 MiB cap are refused with a clear 413 response', async () => {
