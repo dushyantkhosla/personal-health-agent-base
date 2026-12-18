@@ -2,9 +2,10 @@
   import { tick } from 'svelte';
   import { Bot, LoaderCircle, Sparkles, User } from '@lucide/svelte';
   import Markdown from '$lib/components/Markdown.svelte';
+  import ToolResultRow from '$lib/components/ToolResultRow.svelte';
   import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
   import { chartFromDetails, extractVegaLiteSpecs } from '$lib/charts';
-  import { messageText } from '$lib/messages';
+  import { messageText, visibleTranscriptEntries } from '$lib/messages';
   import type { ResolvedTheme } from '$lib/theme';
   import { Badge } from '$lib/components/ui/badge';
   import { Separator } from '$lib/components/ui/separator';
@@ -59,17 +60,7 @@
   let messagesEl: HTMLDivElement | undefined = $state();
 
   const liveText = $derived(messageText(liveMessage ?? undefined));
-  const visibleEntries = $derived(
-    (view?.entries ?? []).filter((entry) => {
-      if (entry.kind === 'pi.system') return false;
-      const message = entry.model?.[0];
-      if (message?.role === 'toolResult') return Boolean(chartFromDetails(message.details));
-      if (message?.role === 'assistant') {
-        return Boolean(messageText(message) || message.errorMessage);
-      }
-      return true;
-    })
-  );
+  const visibleEntries = $derived(visibleTranscriptEntries(view?.entries ?? []));
 
   $effect(() => {
     // Track streaming updates and keep the message pane pinned to the bottom.
@@ -165,6 +156,8 @@
           </div>
         {/if}
       </div>
+    {:else}
+      <ToolResultRow {message} />
     {/if}
   {:else}
     <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
