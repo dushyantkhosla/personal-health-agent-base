@@ -28,11 +28,8 @@ export function plainText(content: unknown): string {
 
 export function indexedText(content: unknown): string {
   if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (!part || typeof part !== 'object') return '';
-      const block = part as Record<string, unknown>;
+  return objectBlocks(content)
+    .map((block) => {
       if (block.type === 'text' || block.type === 'thinking') {
         return String(block.text ?? block.thinking ?? '');
       }
