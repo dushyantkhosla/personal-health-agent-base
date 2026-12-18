@@ -9,7 +9,23 @@ import type { AgentRuntime } from './agent/harness';
 
 type ChatMessage = { role?: string; content?: unknown; timestamp?: number };
 
+type CachedSummary = {
+  latestEntryId: EntryId | undefined;
+  title: string;
+  updatedAt: number;
+};
+
 const TITLE_PAGE_SIZE = 10;
+const summaryCaches = new WeakMap<AgentRuntime, Map<ConversationId, CachedSummary>>();
+
+function summaryCacheFor(runtime: AgentRuntime): Map<ConversationId, CachedSummary> {
+  let cache = summaryCaches.get(runtime);
+  if (!cache) {
+    cache = new Map();
+    summaryCaches.set(runtime, cache);
+  }
+  return cache;
+}
 
 export type ConversationSummary = {
   id: ConversationId;
@@ -48,37 +64,57 @@ export async function getConversation(runtime: AgentRuntime, rawId: string): Pro
 
 export async function listConversations(runtime: AgentRuntime): Promise<ConversationSummary[]> {
   const summaries: ConversationSummary[] = [];
+  const cache = summaryCacheFor(runtime);
   let cursor: Cursor | undefined;
   // Page through all conversations so hiding task-owned child threads cannot push older user
   // threads out of the first scan page.
   while (summaries.length < 200) {
-    const page = await runtime.harness.commit(
-      (tx) => tx.scanConversations({ order: 'descending' }, 200, cursor),
-      BACKGROUND_CONTEXT
-    );
-    for (const record of page.items) {
-      // Task-owned child conversations are specialist sub-agent traces, not user-facing threads.
-      // Keep their transcripts accessible by ID for tool details/inspection, but hide them from the sidebar.
-      if (record.owner !== undefined) continue;
-      const conversation = await runtime.harness.conversation(record.id, BACKGROUND_CONTEXT);
-      if (!conversation) continue;
-      const [firstPage, lastPage] = await Promise.all([
-        conversation.entries({ order: 'ascending' }, TITLE_PAGE_SIZE, undefined, BACKGROUND_CONTEXT),
-        conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)
-      ]);
-      let title = deriveTitle(firstPage.items);
-      if (title === undefined && firstPage.next) {
-        // Rare fallback for histories whose first user message is not near the beginning.
-        const broaderPage = await conversation.entries({ order: 'ascending' }, 100, undefined, BACKGROUND_CONTEXT);
-        title = deriveTitle(broaderPage.items);
+    const page = await runtime.harness.commit(async (tx) => {
+      const scan = await tx.scanConversations({ order: 'descending' }, 200, cursor);
+      const visible = scan.items
+        .filter((record) => record.owner === undefined)
+        .slice(0, 200 - summaries.length);
+      const candidates: Array<{
+        record: (typeof scan.items)[number];
+        latestEntryId: EntryId | undefined;
+      }> = [];
+      // Like the history indexer, the Session caches each conversation's newest entry ID, so
+      // checking whether a summary is stale costs no transcript reads.
+      for (const record of visible) {
+        candidates.push({ record, latestEntryId: await tx.latestEntryId(record.id) });
+      }
+      return { candidates, next: scan.next };
+    }, BACKGROUND_CONTEXT);
+    for (const { record, latestEntryId } of page.candidates) {
+      const cached = cache.get(record.id);
+      let title: string;
+      let updatedAt: number;
+      if (cached && cached.latestEntryId === latestEntryId) {
+        title = cached.title;
+        updatedAt = cached.updatedAt;
+      } else {
+        const conversation = await runtime.harness.conversation(record.id, BACKGROUND_CONTEXT);
+        if (!conversation) continue;
+        const [firstPage, lastPage] = await Promise.all([
+          conversation.entries({ order: 'ascending' }, TITLE_PAGE_SIZE, undefined, BACKGROUND_CONTEXT),
+          conversation.entries({ order: 'descending' }, 1, undefined, BACKGROUND_CONTEXT)
+        ]);
+        let derivedTitle = deriveTitle(firstPage.items);
+        if (derivedTitle === undefined && firstPage.next) {
+          // Rare fallback for histories whose first user message is not near the beginning.
+          const broaderPage = await conversation.entries({ order: 'ascending' }, 100, undefined, BACKGROUND_CONTEXT);
+          derivedTitle = deriveTitle(broaderPage.items);
+        }
+        title = derivedTitle ?? 'New conversation';
+        updatedAt = lastPage.items[0]?.model?.[0]?.timestamp ?? 0;
+        cache.set(record.id, { latestEntryId, title, updatedAt });
       }
       summaries.push({
         id: record.id,
-        title: title ?? 'New conversation',
-        updatedAt: lastPage.items[0]?.model?.[0]?.timestamp ?? 0,
+        title,
+        updatedAt,
         parentId: record.parent?.conversationId
       });
-      if (summaries.length >= 200) break;
     }
     if (!page.next || summaries.length >= 200) break;
     cursor = page.next;
