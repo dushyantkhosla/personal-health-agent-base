@@ -13,7 +13,6 @@
     Menu,
     Monitor,
     Moon,
-    Plus,
     RefreshCw,
     Send,
     Sparkles,
@@ -21,6 +20,7 @@
     Sun,
     User
   } from '@lucide/svelte';
+  import ConversationSidebar from '$lib/components/ConversationSidebar.svelte';
   import Markdown from '$lib/components/Markdown.svelte';
   import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
   import { chartFromDetails, extractVegaLiteSpecs } from '$lib/charts';
@@ -437,91 +437,6 @@
   <title>{health?.agent ?? 'Agent'} · Blueprint</title>
 </svelte:head>
 
-{#snippet sidebar()}
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center gap-2 p-3">
-      <Button variant="outline" class="flex-1 justify-start" onclick={() => void newConversation()}>
-        <Plus class="h-4 w-4" /> New conversation
-      </Button>
-    </div>
-    <Separator />
-    <ScrollArea class="min-h-0 flex-1 p-2">
-      {#if conversations.length === 0}
-        <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
-      {/if}
-      <div class="space-y-1">
-        {#each conversations as conversation (conversation.id)}
-          <div
-            class={cn(
-              'group flex items-start gap-1 rounded-lg px-2 py-2 transition-colors hover:bg-accent',
-              conversation.id === selectedId && 'bg-accent'
-            )}
-          >
-            <button
-              type="button"
-              class="min-w-0 flex-1 text-left"
-              onclick={() => selectConversation(conversation.id)}
-            >
-              <div class="line-clamp-2 text-sm font-medium leading-snug">{conversation.title}</div>
-              <div class="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                {#if conversation.parentId}
-                  <GitFork class="h-3 w-3" /> Fork ·
-                {/if}
-                <span>{formatTime(conversation.updatedAt) || 'New'}</span>
-              </div>
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                class="rounded-md p-1 text-muted-foreground opacity-0 transition hover:bg-background hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                ariaLabel="Conversation actions"
-              >
-                <ChevronDown class="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void forkConversation(conversation.id)}>
-                  <GitFork class="h-4 w-4" /> Fork from latest
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        {/each}
-      </div>
-    </ScrollArea>
-    <Separator />
-    <div class="space-y-2 p-3">
-      <button
-        type="button"
-        class="flex w-full items-center justify-between rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition hover:bg-accent"
-        onclick={() => {
-          void refreshMemory();
-          memoryOpen = true;
-        }}
-      >
-        <span class="flex items-center gap-2 font-medium"><Brain class="h-3.5 w-3.5" /> Profile memory</span>
-        <Badge variant="secondary">{memory.length}</Badge>
-      </button>
-      {#if compactions.length > 0}
-        <div class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs text-muted-foreground">
-          <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-          Compacting ({compactions[0].trigger})…
-        </div>
-      {/if}
-      {#if compactionFailure}
-        <p class="rounded-lg bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive">
-          Compaction failed: {compactionFailure.error}
-        </p>
-      {/if}
-      <button
-        type="button"
-        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        onclick={openArtifacts}
-      >
-        <FileText class="h-3.5 w-3.5" /> Artifacts
-      </button>
-    </div>
-  </div>
-{/snippet}
-
 {#snippet assistantMessage(message: Message, streaming: boolean)}
   {@const text = messageText(message)}
   {@const charts = !streaming ? extractVegaLiteSpecs(text) : []}
@@ -616,7 +531,21 @@
 
 <!-- Mobile navigation sheet -->
 <Sheet bind:open={sidebarOpen} side="left" title="Conversations" class="max-w-[18rem]">
-  {@render sidebar()}
+  <ConversationSidebar
+    {conversations}
+    {selectedId}
+    memoryCount={memory.length}
+    {compactions}
+    {compactionFailure}
+    onNewConversation={() => void newConversation()}
+    onSelectConversation={selectConversation}
+    onForkConversation={(id) => void forkConversation(id)}
+    onOpenMemory={() => {
+      void refreshMemory();
+      memoryOpen = true;
+    }}
+    onOpenArtifacts={openArtifacts}
+  />
 </Sheet>
 
 <!-- Artifacts drawer -->
@@ -733,7 +662,21 @@
 
 <div class="flex h-dvh overflow-hidden bg-background">
   <aside class="hidden w-72 shrink-0 border-r bg-muted/20 md:flex">
-    {@render sidebar()}
+    <ConversationSidebar
+      {conversations}
+      {selectedId}
+      memoryCount={memory.length}
+      {compactions}
+      {compactionFailure}
+      onNewConversation={() => void newConversation()}
+      onSelectConversation={selectConversation}
+      onForkConversation={(id) => void forkConversation(id)}
+      onOpenMemory={() => {
+        void refreshMemory();
+        memoryOpen = true;
+      }}
+      onOpenArtifacts={openArtifacts}
+    />
   </aside>
 
   <div class="flex min-w-0 flex-1 flex-col">
