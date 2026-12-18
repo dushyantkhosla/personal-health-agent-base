@@ -35,7 +35,8 @@ export const GET: RequestHandler = async ({ params, url }) => {
       headers: {
         'content-type': mime,
         'content-length': String(info.size),
-        'content-disposition': `${disposition}; filename="${filename.replace(/"/g, '')}"`
+        'content-disposition': `${disposition}; filename="${filename.replace(/"/g, '')}"`,
+        'content-security-policy': 'sandbox'
       }
     });
   } catch {

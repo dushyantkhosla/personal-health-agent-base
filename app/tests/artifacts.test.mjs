@@ -117,6 +117,22 @@ test('HTML and SVG artifacts are always served as attachments, even when inline 
   }
 });
 
+test('artifact file responses carry a sandboxing Content-Security-Policy header', async () => {
+  const names = ['report.html', 'chart.svg', 'notes.md', 'summary.txt', 'report.pdf', 'photo.png'];
+  for (const name of names) {
+    const response = await requestArtifact(name);
+    assert.equal(response.status, 200, `${name} status`);
+    const csp = response.headers.get('content-security-policy');
+    assert.ok(csp, `${name} should include a Content-Security-Policy header`);
+    const directives = csp.split(';').map((directive) => directive.trim().toLowerCase());
+    assert.ok(
+      directives.some((directive) => directive === 'sandbox' || directive.startsWith('sandbox ')),
+      `${name} CSP should include the sandbox directive, got: ${csp}`
+    );
+    await response.body?.cancel();
+  }
+});
+
 test('ordinary artifacts keep inline and download behavior', async () => {
   const expectedTypes = {
     'notes.md': 'text/markdown; charset=utf-8',
