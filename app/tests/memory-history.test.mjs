@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,7 +8,11 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
-import { createHarnessHistorySource, searchHistory } from '../src/lib/server/agent/history.ts';
+import {
+  createHarnessHistorySource,
+  openHistoryStore,
+  searchHistory
+} from '../src/lib/server/agent/history.ts';
 
 let rootDir;
 let caseDir;
@@ -102,37 +106,24 @@ function ftsRowCount(historyDir) {
   });
 }
 
-function poisonUnrelatedConversations(realHarness, allowedId) {
-  const rejected = (what) => new Error(`scoped search must not ${what}`);
+// Recording source: wraps the harness source and fails the test if History
+// search reaches outside the requested scope — no Proxy over the Harness.
+function recordingSource(realSource, allowedId) {
+  const calls = [];
+  const guard = (what) => {
+    throw new Error(`scoped search must not ${what}`);
+  };
   return {
-    async commit(change, context, options) {
-      return realHarness.commit(async (tx) => {
-        const guarded = new Proxy(tx, {
-          get(target, property) {
-            if (property === 'scanConversations') {
-              return () => {
-                throw rejected('scan all conversations');
-              };
-            }
-            if (property === 'conversation') {
-              return (id, ...args) => {
-                if (id !== allowedId) throw rejected(`read unrelated conversation ${id}`);
-                return target.conversation(id, ...args);
-              };
-            }
-            const value = Reflect.get(target, property, target);
-            return typeof value === 'function' ? value.bind(target) : value;
-          }
-        });
-        return change(guarded);
-      }, context, options);
+    calls,
+    async latestEntries(conversationId, context) {
+      calls.push(['latestEntries', conversationId]);
+      if (conversationId !== allowedId) guard('scan all conversations');
+      return realSource.latestEntries(conversationId, context);
     },
-    async scanConversations() {
-      throw rejected('scan all conversations');
-    },
-    async conversation(id, context) {
-      if (id !== allowedId) throw rejected(`read unrelated conversation ${id}`);
-      return realHarness.conversation(id, context);
+    async *entryPages(conversationId, minEntryId, context) {
+      calls.push(['entryPages', conversationId]);
+      if (conversationId !== allowedId) guard(`read unrelated conversation ${conversationId}`);
+      yield* realSource.entryPages(conversationId, minEntryId, context);
     }
   };
 }
@@ -209,10 +200,10 @@ test('scoped search does not scan or read unrelated conversations', async () => 
   const unrelatedId = await seedConversation([
     { text: 'poison guard unrelated record', timestamp: 1_700_000_003_000 }
   ]);
-  const guardedHarness = poisonUnrelatedConversations(harness, targetId);
+  const recording = recordingSource(createHarnessHistorySource(harness), targetId);
 
   const output = await searchHistory(
-    createHarnessHistorySource(guardedHarness),
+    recording,
     historyDir,
     { query: 'poison guard', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -221,7 +212,49 @@ test('scoped search does not scan or read unrelated conversations', async () => 
   assert.match(output, new RegExp(`conversation=${targetId}\\b`));
   assert.match(output, /target record/);
   assert.equal(output.includes(`conversation=${unrelatedId}`), false);
+  assert.deepEqual(recording.calls, [
+    ['latestEntries', targetId],
+    ['entryPages', targetId]
+  ]);
   assert.deepEqual(indexedRows(historyDir), [{ conversationId: targetId, count: 1 }]);
+});
+
+test('searchHistory indexes only what a recording source yields for the requested scope', async () => {
+  const historyDir = join(caseDir, 'history');
+  const calls = [];
+  const source = {
+    async latestEntries(conversationId) {
+      calls.push(['latestEntries', conversationId]);
+      return [{ id: conversationId, latest: 1 }];
+    },
+    async *entryPages(conversationId, minEntryId) {
+      calls.push(['entryPages', conversationId, minEntryId]);
+      yield {
+        items: [
+          {
+            id: 1,
+            kind: 'test.message',
+            model: [{ role: 'user', content: 'recording needle entry', timestamp: 1_700_000_000_000 }]
+          }
+        ]
+      };
+    }
+  };
+
+  const output = await searchHistory(
+    source,
+    historyDir,
+    { query: 'recording needle', conversationId: 7 },
+    BACKGROUND_CONTEXT
+  );
+
+  assert.match(output, /conversation=7/);
+  assert.match(output, /recording/);
+  assert.deepEqual(calls, [
+    ['latestEntries', 7],
+    ['entryPages', 7, undefined]
+  ]);
+  assert.deepEqual(indexedRows(historyDir), [{ conversationId: 7, count: 1 }]);
 });
 
 test('unscoped search still finds and indexes entries across all conversations', async () => {
@@ -373,4 +406,112 @@ test('scoped search for an empty or missing conversation indexes nothing else', 
 
   assert.deepEqual(indexedRows(historyDir), []);
   assert.equal(ftsRowCount(historyDir), 0);
+});
+
+
+test('history store keeps the on-disk layout and one open store per data directory', () => {
+  const dirA = join(caseDir, 'store-a');
+  const dirB = join(caseDir, 'store-b');
+  const storeA = openHistoryStore(dirA);
+  assert.equal(openHistoryStore(dirA), storeA);
+
+  storeA.insertPage(1, [
+    { entryId: 1, document: { text: 'alpha store needle', role: 'user', timestamp: 2_000 } },
+    { entryId: 2, document: { text: 'beta store needle', role: 'assistant', timestamp: 3_000 } }
+  ]);
+  // Re-inserting an already indexed entry is skipped.
+  storeA.insertPage(1, [
+    { entryId: 2, document: { text: 'duplicate store needle', role: 'assistant', timestamp: 3_000 } }
+  ]);
+  assert.equal(storeA.maxIndexedEntryId(1), 2);
+  assert.equal(storeA.maxIndexedEntryId(9), undefined);
+  assert.equal(storeA.search('"needle"', { limit: 10 }).length, 2);
+  assert.equal(storeA.search('"duplicate"', { limit: 10 }).length, 0);
+  assert.equal(storeA.search('"needle"', { sinceMs: 2_500, limit: 10 }).length, 1);
+
+  const storeB = openHistoryStore(dirB);
+  assert.notEqual(storeB, storeA);
+  storeB.insertPage(2, [
+    { entryId: 1, document: { text: 'other directory needle', role: 'user', timestamp: 4_000 } }
+  ]);
+  assert.equal(storeB.search('"needle"', { limit: 10 }).length, 1);
+
+  const reopenedA = openHistoryStore(dirA);
+  assert.notEqual(reopenedA, storeA);
+  assert.equal(reopenedA.maxIndexedEntryId(1), 2);
+  assert.equal(reopenedA.search('"needle"', { limit: 10 }).length, 2);
+  assert.equal(existsSync(join(dirA, 'history.sqlite')), true);
+  assert.equal(existsSync(join(dirB, 'history.sqlite')), true);
+  withHistoryDb(dirA, (db) => {
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name")
+      .all()
+      .map((row) => row.name);
+    assert.equal(tables.includes('indexed_entries'), true);
+    assert.equal(tables.includes('history_fts'), true);
+  });
+});
+
+test('entry conversion skips system snapshots and prefixes tool results', async () => {
+  const historyDir = join(caseDir, 'history');
+  const calls = [];
+  const source = {
+    async latestEntries(conversationId) {
+      calls.push(['latestEntries', conversationId]);
+      return [{ id: 11, latest: 3 }];
+    },
+    async *entryPages(conversationId, minEntryId) {
+      calls.push(['entryPages', conversationId, minEntryId]);
+      yield {
+        items: [
+          {
+            id: 1,
+            kind: 'pi.system',
+            model: [{ role: 'system', content: 'system needle hidden', timestamp: 1_000 }]
+          },
+          {
+            id: 2,
+            kind: 'test.message',
+            model: [{ role: 'toolResult', toolName: 'lookup', content: 'tool needle result', timestamp: 2_000 }]
+          },
+          {
+            id: 3,
+            kind: 'test.message',
+            model: [{ role: 'assistant', content: [{ type: 'text', text: '   ' }], timestamp: 3_000 }]
+          }
+        ]
+      };
+    }
+  };
+
+  const output = await searchHistory(source, historyDir, { query: 'needle' }, BACKGROUND_CONTEXT);
+  assert.match(output, /conversation=11 entry=2 role=toolResult/);
+  assert.match(output, /\[tool result: lookup\] tool \[needle\] result/);
+  assert.equal(output.includes('system needle hidden'), false);
+  assert.equal(output.includes('entry=3'), false);
+  assert.equal(ftsRowCount(historyDir), 1);
+});
+
+test('history search preserves query and timestamp validation messages', async () => {
+  const historyDir = join(caseDir, 'history');
+  const calls = [];
+  const source = {
+    async latestEntries(conversationId) {
+      calls.push(['latestEntries', conversationId]);
+      return [];
+    },
+    async *entryPages(conversationId) {
+      calls.push(['entryPages', conversationId]);
+    }
+  };
+
+  assert.equal(
+    await searchHistory(source, historyDir, { query: '   !!!   ' }, BACKGROUND_CONTEXT),
+    'No searchable terms in query.'
+  );
+  await assert.rejects(
+    () => searchHistory(source, historyDir, { query: 'needle', since: 'not-a-date' }, BACKGROUND_CONTEXT),
+    /Invalid "since" timestamp: not-a-date/
+  );
+  assert.deepEqual(calls, []);
 });

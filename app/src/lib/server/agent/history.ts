@@ -108,7 +108,7 @@ type HistoryStatements = {
 
 let currentStore: { path: string; store: HistoryStore; db: DatabaseSync } | undefined;
 
-function openHistoryStore(dataDir: string): HistoryStore {
+export function openHistoryStore(dataDir: string): HistoryStore {
   mkdirSync(dataDir, { recursive: true });
   const path = join(dataDir, 'history.sqlite');
   if (currentStore?.path === path) return currentStore.store;
