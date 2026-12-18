@@ -37,7 +37,11 @@ async function waitForHealth(url, timeoutMs = 20_000) {
     }
     try {
       const response = await fetch(`${url}/api/health`);
-      if (response.ok) return;
+      // The configured model is intentionally absent from the catalog, so the
+      // truthful health endpoint reports 503; any health response means the
+      // server is up and ready to validate requests.
+      await response.body?.cancel();
+      if (response.ok || response.status === 503) return;
     } catch {
       // Server is still starting.
     }
