@@ -1,11 +1,9 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount } from 'svelte';
   import {
-    Bot,
     Brain,
     Check,
     ChevronDown,
-    Download,
     FileText,
     GitFork,
     LoaderCircle,
@@ -13,17 +11,16 @@
     Menu,
     Monitor,
     Moon,
-    Plus,
-    RefreshCw,
     Send,
     Sparkles,
     Square,
-    Sun,
-    User
+    Sun
   } from '@lucide/svelte';
-  import Markdown from '$lib/components/Markdown.svelte';
-  import VegaLiteChart from '$lib/components/VegaLiteChart.svelte';
-  import { chartFromDetails, extractVegaLiteSpecs } from '$lib/charts';
+  import ArtifactsDrawer from '$lib/components/ArtifactsDrawer.svelte';
+  import ChatStream from '$lib/components/ChatStream.svelte';
+  import ConversationSidebar from '$lib/components/ConversationSidebar.svelte';
+  import ProfileMemoryDialog from '$lib/components/ProfileMemoryDialog.svelte';
+  import { inboxText } from '$lib/messages';
   import {
     THEME_STORAGE_KEY,
     applyTheme,
@@ -33,7 +30,6 @@
   } from '$lib/theme';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
-  import { Dialog } from '$lib/components/ui/dialog';
   import {
     DropdownMenu,
     DropdownMenuContent,
@@ -41,17 +37,13 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger
   } from '$lib/components/ui/dropdown-menu';
-  import { ScrollArea } from '$lib/components/ui/scroll-area';
-  import { Separator } from '$lib/components/ui/separator';
   import { Sheet } from '$lib/components/ui/sheet';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { cn, formatBytes, formatTime } from '$lib/utils';
+  import { cn } from '$lib/utils';
   import type {
     ArtifactInfo,
-    ContentBlock,
     ConversationSummary,
     ConversationView,
-    EntryRecord,
     MemoryItem,
     Message
   } from '$lib/types';
@@ -69,32 +61,6 @@
     mode: 'steer' | 'followUp' | 'write';
     content?: unknown;
   };
-
-  const SUGGESTIONS = [
-    {
-      title: 'Analyze my sleep last week',
-      description: 'Data Science → Health Expert + Coach',
-      prompt: 'I want to understand my sleep data last week and know how I can improve my sleep.'
-    },
-    {
-      title: 'Interpret my trends',
-      description: 'Computed findings with cautious interpretation',
-      prompt:
-        'What does my HRV and resting heart rate trend over the past three weeks suggest, and what should I ask my doctor?'
-    },
-    {
-      title: 'Build a coaching plan',
-      description: 'Goals, habits, and progress tracking',
-      prompt:
-        'Help me set a realistic sleep and activity goal for the next two weeks and track my progress.'
-    },
-    {
-      title: 'Assess a symptom question',
-      description: 'Red-flag screening and clinician questions',
-      prompt:
-        'I have had a mild headache for two days. What symptoms should prompt me to seek urgent care?'
-    }
-  ] as const;
 
   let conversations = $state<ConversationSummary[]>([]);
   let selectedId = $state<number | null>(null);
@@ -116,16 +82,13 @@
   let systemPrefersDark = $state(false);
 
   let eventSource: EventSource | null = null;
-  let messagesEl: HTMLDivElement | undefined = $state();
   let wasBusy = false;
 
   const resolvedTheme = $derived(resolveTheme(themeMode, systemPrefersDark));
   const selectedSummary = $derived(conversations.find((c) => c.id === selectedId) ?? null);
-  const entries = $derived(view?.entries ?? []);
   const live = $derived((view?.docs?.['pi.live'] ?? {}) as LiveState);
   const busy = $derived(Boolean(live.run));
   const liveMessage = $derived((live.generation?.message ?? null) as Message | null);
-  const liveText = $derived(messageText(liveMessage ?? undefined));
   const compactions = $derived(Array.isArray(live.compactions) ? live.compactions : []);
   const compactionFailure = $derived(live.compactionFailure ?? null);
   const runFailure = $derived(live.runFailure ?? null);
@@ -134,26 +97,6 @@
       ? ((view!.docs['pi.inbox'].items as InboxItem[]) ?? [])
       : []
   );
-  const visibleEntries = $derived(
-    entries.filter((entry) => {
-      if (entry.kind === 'pi.system') return false;
-      const message = entry.model?.[0];
-      if (message?.role === 'toolResult') return Boolean(chartFromDetails(message.details));
-      if (message?.role === 'assistant') {
-        return Boolean(messageText(message) || message.errorMessage);
-      }
-      return true;
-    })
-  );
-
-  $effect(() => {
-    // Track streaming updates and keep the message pane pinned to the bottom.
-    view?.entries.length;
-    liveText;
-    tick().then(() => {
-      if (messagesEl) messagesEl.scrollTop = messagesEl.scrollHeight;
-    });
-  });
 
   $effect(() => {
     applyTheme(resolvedTheme);
@@ -387,11 +330,6 @@
     void refreshArtifacts();
   }
 
-  function artifactUrl(path: string, inline = false): string {
-    const encoded = path.split('/').map(encodeURIComponent).join('/');
-    return `/api/artifacts/${encoded}${inline ? '?inline=1' : ''}`;
-  }
-
   async function logout() {
     try {
       await fetch('/api/auth/logout', { method: 'POST' });
@@ -403,337 +341,67 @@
   function useSuggestion(text: string) {
     draft = text;
   }
-
-  /* ----------------------------- message helpers ---------------------------- */
-
-  function blocks(message: Message | undefined): ContentBlock[] {
-    if (!message || !Array.isArray(message.content)) return [];
-    return message.content.filter((block): block is ContentBlock => Boolean(block) && typeof block === 'object');
-  }
-
-  function messageText(message: Message | undefined): string {
-    if (!message) return '';
-    if (typeof message.content === 'string') return message.content;
-    return blocks(message)
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text ?? '')
-      .join('\n')
-      .trim();
-  }
-
-  function inboxText(item: InboxItem): string {
-    const content = item.content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      return content
-        .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text: string }).text) : ''))
-        .join(' ');
-    }
-    return typeof content === 'object' && content !== null ? JSON.stringify(content) : '';
-  }
 </script>
 
 <svelte:head>
   <title>{health?.agent ?? 'Agent'} · Blueprint</title>
 </svelte:head>
 
-{#snippet sidebar()}
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center gap-2 p-3">
-      <Button variant="outline" class="flex-1 justify-start" onclick={() => void newConversation()}>
-        <Plus class="h-4 w-4" /> New conversation
-      </Button>
-    </div>
-    <Separator />
-    <ScrollArea class="min-h-0 flex-1 p-2">
-      {#if conversations.length === 0}
-        <p class="px-2 py-6 text-center text-xs text-muted-foreground">No conversations yet.</p>
-      {/if}
-      <div class="space-y-1">
-        {#each conversations as conversation (conversation.id)}
-          <div
-            class={cn(
-              'group flex items-start gap-1 rounded-lg px-2 py-2 transition-colors hover:bg-accent',
-              conversation.id === selectedId && 'bg-accent'
-            )}
-          >
-            <button
-              type="button"
-              class="min-w-0 flex-1 text-left"
-              onclick={() => selectConversation(conversation.id)}
-            >
-              <div class="line-clamp-2 text-sm font-medium leading-snug">{conversation.title}</div>
-              <div class="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                {#if conversation.parentId}
-                  <GitFork class="h-3 w-3" /> Fork ·
-                {/if}
-                <span>{formatTime(conversation.updatedAt) || 'New'}</span>
-              </div>
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                class="rounded-md p-1 text-muted-foreground opacity-0 transition hover:bg-background hover:text-foreground group-hover:opacity-100 data-[state=open]:opacity-100"
-                ariaLabel="Conversation actions"
-              >
-                <ChevronDown class="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onSelect={() => void forkConversation(conversation.id)}>
-                  <GitFork class="h-4 w-4" /> Fork from latest
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        {/each}
-      </div>
-    </ScrollArea>
-    <Separator />
-    <div class="space-y-2 p-3">
-      <button
-        type="button"
-        class="flex w-full items-center justify-between rounded-lg border bg-background px-2.5 py-2 text-left text-xs transition hover:bg-accent"
-        onclick={() => {
-          void refreshMemory();
-          memoryOpen = true;
-        }}
-      >
-        <span class="flex items-center gap-2 font-medium"><Brain class="h-3.5 w-3.5" /> Profile memory</span>
-        <Badge variant="secondary">{memory.length}</Badge>
-      </button>
-      {#if compactions.length > 0}
-        <div class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs text-muted-foreground">
-          <LoaderCircle class="h-3.5 w-3.5 animate-spin" />
-          Compacting ({compactions[0].trigger})…
-        </div>
-      {/if}
-      {#if compactionFailure}
-        <p class="rounded-lg bg-destructive/10 px-2.5 py-2 text-[11px] text-destructive">
-          Compaction failed: {compactionFailure.error}
-        </p>
-      {/if}
-      <button
-        type="button"
-        class="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground"
-        onclick={openArtifacts}
-      >
-        <FileText class="h-3.5 w-3.5" /> Artifacts
-      </button>
-    </div>
-  </div>
-{/snippet}
-
-{#snippet assistantMessage(message: Message, streaming: boolean)}
-  {@const text = messageText(message)}
-  {@const charts = !streaming ? extractVegaLiteSpecs(text) : []}
-  <div class="min-w-0 space-y-2">
-    {#if text}
-      <div class={streaming ? 'opacity-95' : undefined}>
-        <Markdown content={text} />
-      </div>
-    {/if}
-    {#if charts.length > 0}
-      <div class="mt-3 space-y-3">
-        {#each charts as chart, index (index)}
-          {#if chart.valid && chart.spec}
-            <VegaLiteChart spec={chart.spec} dark={resolvedTheme === 'dark'} />
-          {:else}
-            <div class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-              Chart spec rejected: {chart.error}
-            </div>
-          {/if}
-        {/each}
-      </div>
-    {/if}
-    {#if message.errorMessage}
-      <p class="text-xs text-destructive">{message.errorMessage}</p>
-    {/if}
-    {#if streaming}
-      <div class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <LoaderCircle class="h-3 w-3 animate-spin" /> Streaming…
-      </div>
-    {/if}
-    {#if !text && !message.errorMessage && !streaming}
-      <p class="text-xs italic text-muted-foreground">(empty response)</p>
-    {/if}
-  </div>
-{/snippet}
-
-{#snippet renderEntry(entry: EntryRecord)}
-  {@const message = entry.model?.[0]}
-  {#if entry.kind === 'pi.compaction'}
-    <div class="flex items-center justify-center">
-      <Badge variant="outline" class="bg-background">
-        <Sparkles class="mr-1 h-3 w-3" /> Context compacted · raw history kept searchable
-      </Badge>
-    </div>
-  {:else if entry.kind === 'pi.reset' || entry.kind === 'pi.system'}
-    {#if entry.kind === 'pi.reset'}
-      <div class="flex items-center gap-3 text-[11px] uppercase tracking-wide text-muted-foreground">
-        <Separator class="flex-1" /> New context <Separator class="flex-1" />
-      </div>
-    {/if}
-  {:else if message?.role === 'user'}
-    <div class="flex justify-end gap-2.5">
-      <div class="max-w-[85%] rounded-2xl rounded-br-md bg-primary px-4 py-2.5 text-sm text-primary-foreground shadow-sm">
-        <div class="whitespace-pre-wrap break-words">{messageText(message)}</div>
-      </div>
-      <div class="mt-0.5 hidden h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground sm:flex">
-        <User class="h-3.5 w-3.5" />
-      </div>
-    </div>
-  {:else if message?.role === 'assistant'}
-    <div class="flex gap-2.5">
-      <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-        <Bot class="h-3.5 w-3.5" />
-      </div>
-      <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-        {@render assistantMessage(message, false)}
-      </div>
-    </div>
-  {:else if message?.role === 'toolResult'}
-    {@const toolChart = chartFromDetails(message.details)}
-    {#if toolChart}
-      <div class="ml-9 max-w-[88%] space-y-2">
-        {#if toolChart.valid && toolChart.spec}
-          <VegaLiteChart
-            spec={toolChart.spec}
-            source={toolChart.path ? `Saved to artifacts/${toolChart.path}` : undefined}
-            dark={resolvedTheme === 'dark'}
-          />
-        {:else}
-          <div class="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
-            Chart spec rejected: {toolChart.error}
-          </div>
-        {/if}
-      </div>
-    {/if}
-  {:else}
-    <div class="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-      {entry.kind}
-    </div>
-  {/if}
-{/snippet}
-
 <!-- Mobile navigation sheet -->
 <Sheet bind:open={sidebarOpen} side="left" title="Conversations" class="max-w-[18rem]">
-  {@render sidebar()}
+  <ConversationSidebar
+    {conversations}
+    {selectedId}
+    memoryCount={memory.length}
+    {compactions}
+    {compactionFailure}
+    onNewConversation={() => void newConversation()}
+    onSelectConversation={selectConversation}
+    onForkConversation={(id) => void forkConversation(id)}
+    onOpenMemory={() => {
+      void refreshMemory();
+      memoryOpen = true;
+    }}
+    onOpenArtifacts={openArtifacts}
+  />
 </Sheet>
 
 <!-- Artifacts drawer -->
-<Sheet bind:open={artifactsOpen} side="right" title="Artifacts" class="max-w-lg">
-  <div class="flex h-full min-h-0 flex-col">
-    <div class="flex items-center justify-between border-b px-4 py-2">
-      <p class="text-xs text-muted-foreground">Files written to <code class="rounded bg-muted px-1">/workspace/artifacts</code></p>
-      <Button variant="ghost" size="sm" onclick={() => void refreshArtifacts()} disabled={artifactsLoading}>
-        <RefreshCw class={cn('h-3.5 w-3.5', artifactsLoading && 'animate-spin')} /> Refresh
-      </Button>
-    </div>
-    <ScrollArea class="min-h-0 flex-1 p-3">
-      {#if artifactsLoading && artifacts.length === 0}
-        <div class="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-          <LoaderCircle class="h-4 w-4 animate-spin" /> Loading artifacts…
-        </div>
-      {:else if artifacts.length === 0}
-        <div class="py-10 text-center text-sm text-muted-foreground">
-          <FileText class="mx-auto mb-2 h-7 w-7 opacity-50" />
-          No artifacts yet. Ask the agent to generate a PDF or report.
-        </div>
-      {:else}
-        <ul class="space-y-2">
-          {#each artifacts as artifact (artifact.path)}
-            <li class="flex items-center gap-3 rounded-lg border bg-card p-3">
-              <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted">
-                <FileText class="h-4 w-4 text-muted-foreground" />
-              </div>
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-sm font-medium">{artifact.name}</div>
-                <div class="truncate text-[11px] text-muted-foreground">
-                  {artifact.path} · {formatBytes(artifact.size)} · {formatTime(artifact.modifiedAt)}
-                </div>
-              </div>
-              <a
-                href={artifactUrl(artifact.path, true)}
-                target="_blank"
-                rel="noreferrer"
-                class="rounded-md p-2 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                title="Open in new tab"
-                aria-label={`Open ${artifact.name}`}
-              >
-                <FileText class="h-4 w-4" />
-              </a>
-              <a
-                href={artifactUrl(artifact.path)}
-                download={artifact.name}
-                class="rounded-md p-2 text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                title="Download"
-                aria-label={`Download ${artifact.name}`}
-              >
-                <Download class="h-4 w-4" />
-              </a>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </ScrollArea>
-  </div>
-</Sheet>
+<ArtifactsDrawer
+  bind:open={artifactsOpen}
+  {artifacts}
+  loading={artifactsLoading}
+  onRefresh={() => void refreshArtifacts()}
+/>
 
 <!-- Memory & context dialog -->
-<Dialog bind:open={memoryOpen} title="Profile memory & context" description="Durable profile facts the agent maintains automatically, plus compaction status.">
-  <div class="space-y-4">
-    <div>
-      <div class="mb-2 flex items-center justify-between">
-        <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">User profile</h3>
-        <Badge variant="secondary">{memory.length}/50</Badge>
-      </div>
-      {#if memory.length === 0}
-        <p class="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
-          No profile facts yet. As you share durable preferences, goals, or context, the agent updates
-          this automatically — no need to ask it to remember.
-        </p>
-      {:else}
-        <ul class="scroll-thin max-h-64 space-y-1.5 overflow-auto pr-1">
-          {#each memory as item (item.id)}
-            <li class="rounded-lg border bg-muted/20 px-3 py-2 text-sm">
-              <div class="flex items-start gap-2">
-                <Badge variant="outline" class="mt-0.5 shrink-0 font-mono text-[10px]">{item.id}</Badge>
-                <span class="min-w-0 flex-1 break-words">{item.text}</span>
-              </div>
-            </li>
-          {/each}
-        </ul>
-        <p class="mt-2 text-[11px] text-muted-foreground">
-          Updated automatically each turn as new preferences, goals, or context come up.
-        </p>
-      {/if}
-    </div>
-    <Separator />
-    <div class="space-y-2">
-      <h3 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Compaction</h3>
-      {#if compactions.length > 0}
-        <p class="text-xs text-muted-foreground">
-          Compacting now ({compactions.map((c) => c.trigger).join(', ')}).
-        </p>
-      {:else if compactionFailure}
-        <p class="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {compactionFailure.error}
-        </p>
-      {:else}
-        <p class="text-xs text-muted-foreground">
-          Automatic compaction keeps the live context small. The raw append-only transcript is never deleted and stays searchable with
-          <code class="rounded bg-muted px-1">search_history</code>.
-        </p>
-      {/if}
-      <Button variant="outline" size="sm" onclick={() => void compactNow()} disabled={!selectedId || busy}>
-        <Sparkles class="h-3.5 w-3.5" /> Compact now
-      </Button>
-    </div>
-  </div>
-</Dialog>
+<ProfileMemoryDialog
+  bind:open={memoryOpen}
+  {memory}
+  {compactions}
+  {compactionFailure}
+  {selectedId}
+  {busy}
+  onCompact={() => void compactNow()}
+/>
 
 <div class="flex h-dvh overflow-hidden bg-background">
   <aside class="hidden w-72 shrink-0 border-r bg-muted/20 md:flex">
-    {@render sidebar()}
+    <ConversationSidebar
+      {conversations}
+      {selectedId}
+      memoryCount={memory.length}
+      {compactions}
+      {compactionFailure}
+      onNewConversation={() => void newConversation()}
+      onSelectConversation={selectConversation}
+      onForkConversation={(id) => void forkConversation(id)}
+      onOpenMemory={() => {
+        void refreshMemory();
+        memoryOpen = true;
+      }}
+      onOpenArtifacts={openArtifacts}
+    />
   </aside>
 
   <div class="flex min-w-0 flex-1 flex-col">
@@ -846,92 +514,16 @@
       </div>
     {/if}
 
-    <div bind:this={messagesEl} class="scroll-thin min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto max-w-3xl space-y-5 px-3 py-6 sm:px-5">
-        {#if loading}
-          <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-            <LoaderCircle class="h-4 w-4 animate-spin" /> Loading workspace…
-          </div>
-        {:else if !view}
-          <div class="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">
-            <LoaderCircle class="h-4 w-4 animate-spin" /> Connecting to conversation…
-          </div>
-        {:else}
-          {#if view.before}
-            <p class="rounded-md bg-muted/50 px-3 py-2 text-center text-[11px] text-muted-foreground">
-              Earlier transcript entries are outside the UI window. The agent can still retrieve them with
-              <code class="rounded bg-background px-1">search_history</code>.
-            </p>
-          {/if}
-
-          {#if visibleEntries.length === 0 && !liveText && !busy}
-            <div class="mx-auto max-w-xl py-10 text-center">
-              <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-primary-foreground">
-                <Bot class="h-6 w-6" />
-              </div>
-              <h2 class="text-xl font-semibold tracking-tight">Your personal health agent</h2>
-              <p class="mt-1.5 text-sm text-muted-foreground">
-                One orchestrator routes to Data Science, Health Expert, and Health Coach specialists over local
-                <code class="rounded bg-muted px-1">/workspace/health-data</code>.
-              </p>
-              <div class="mt-6 grid gap-2 text-left sm:grid-cols-2">
-                {#each SUGGESTIONS as suggestion (suggestion.title)}
-                  <button
-                    type="button"
-                    class="rounded-xl border bg-card px-3 py-2.5 text-left text-sm transition hover:bg-accent"
-                    onclick={() => useSuggestion(suggestion.prompt)}
-                  >
-                    <span class="font-medium">{suggestion.title}</span>
-                    <span class="mt-0.5 block text-xs text-muted-foreground">{suggestion.description}</span>
-                  </button>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
-          {#each visibleEntries as entry (entry.id)}
-            {@render renderEntry(entry)}
-          {/each}
-
-          {#if liveMessage && liveText}
-            <div class="flex gap-2.5">
-              <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                <Bot class="h-3.5 w-3.5" />
-              </div>
-              <div class="min-w-0 max-w-[88%] rounded-2xl rounded-tl-md border bg-card px-4 py-2.5 shadow-sm">
-                {@render assistantMessage(liveMessage, true)}
-              </div>
-            </div>
-          {/if}
-
-          {#if busy && !liveText}
-            <div class="flex gap-2.5">
-              <div class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                <Bot class="h-3.5 w-3.5" />
-              </div>
-              <div class="flex items-center gap-2 rounded-2xl rounded-tl-md border bg-card px-4 py-3 text-xs text-muted-foreground shadow-sm">
-                <LoaderCircle class="h-3.5 w-3.5 animate-spin" /> Working…
-              </div>
-            </div>
-          {/if}
-
-          {#if live.generation?.retry}
-            <p class="ml-9 text-xs text-amber-700 dark:text-amber-400">
-              Model request failed, retrying: {live.generation.retry.error ?? 'temporary error'}
-            </p>
-          {/if}
-
-          {#if runFailure}
-            <div class="rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
-              <div class="font-medium text-destructive">Run ended without an answer: {runFailure.reason}</div>
-              {#if runFailure.detail}
-                <div class="mt-1 break-words text-xs text-muted-foreground">{runFailure.detail}</div>
-              {/if}
-            </div>
-          {/if}
-        {/if}
-      </div>
-    </div>
+    <ChatStream
+      {loading}
+      {view}
+      {liveMessage}
+      {busy}
+      retry={live.generation?.retry ?? null}
+      {runFailure}
+      theme={resolvedTheme}
+      onUseSuggestion={useSuggestion}
+    />
 
     <div class="shrink-0 border-t bg-background p-3">
       <div class="mx-auto max-w-3xl">
