@@ -47,11 +47,14 @@ class WhitelistedShellEnv extends NodeExecutionEnv {
     options: Parameters<NodeExecutionEnv['exec']>[1],
     context: Parameters<NodeExecutionEnv['exec']>[2]
   ): ReturnType<NodeExecutionEnv['exec']> {
+    // Enforce the whitelist by construction: caller-supplied env is ignored so
+    // it can neither add secrets nor override PATH/HOME. The bash tool passes
+    // an empty env; NodeExecutionEnv adds its internal command variable itself.
     return super.exec(
       command,
       {
         ...options,
-        env: { ...this.shellWhitelist, ...options?.env },
+        env: { ...this.shellWhitelist },
         inheritEnv: false
       },
       context
