@@ -82,13 +82,15 @@ Implementation contract (Pi Durable pattern):
    `tx.scanConversations({ ownerTaskId: api.taskId })`; if none exists, call
    `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })` and
    `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })` in the same
-   commit. Every child removes the `health-subagents` extension (no recursive sub-agents) and the
-   orchestrator-only `agent-soul` extension (their own instructions are authoritative); expert
-   and coach also remove `CodingTools`, `health-python`, `health-runner`, `codemode`, and
-   `health-charts` and keep read-only core tools plus `health-research`. Data-science keeps
-   `CodingTools`, `health-python`, `health-runner`, `codemode`, and `health-charts`, and removes
-   `health-research`. Ownerless orchestrator conversations remove `health-python`, `health-runner`,
-   `health-research`, `health-charts`, and `codemode` at creation.
+   commit. Every child removes the `health-subagents` extension (no recursive sub-agents), the
+   orchestrator-only `agent-soul` extension (their own instructions are authoritative), and the
+   orchestrator-only `agent-orchestrator` extension (profile-memory writes and `reload_harness`
+   stay with the orchestrator); expert and coach also remove `CodingTools`, `health-python`,
+   `health-runner`, `codemode`, and `health-charts` and keep read-only core tools plus
+   `health-research`. Data-science keeps `CodingTools`, `health-python`, `health-runner`,
+   `codemode`, and `health-charts`, and removes `health-research`. Ownerless orchestrator
+   conversations remove `health-python`, `health-runner`, `health-research`, `health-charts`,
+   and `codemode` at creation.
    Children inherit the parent model/context by default (Pi Durable copies the owner conversation's
    agent).
 2. **Replay-safe submission:** submit with deterministic `requestId: health-subagent:${api.taskId}`
@@ -214,7 +216,7 @@ Local production verification without Docker (from the repo root):
 cd app
 npm run check       # must report 0 errors
 npm run build
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=opencode-go MODEL_ID=deepseek-v4.1-flash \
 OPENCODE_API_KEY=... \
 WORKSPACE_DIR="$(cd .. && pwd)/workspace" \
@@ -227,7 +229,7 @@ npm start
 End-to-end API/SSE check (second terminal):
 
 ```bash
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 BASE=http://localhost:3001
 CID=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" $BASE/api/conversations | jq -r .id)
 curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
@@ -422,7 +424,7 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${PORT:-3001}:3000"
+      - "${HOST_BIND_IP:-127.0.0.1}:${PORT:-3001}:3000"
     environment:
       NODE_ENV: production
       HOST: 0.0.0.0
@@ -430,7 +432,7 @@ services:
       PUBLIC_URL: http://localhost:${PORT:-3001}
       WORKSPACE_DIR: /workspace
       DATA_DIR: /data
-      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-dev-token-change-me}
+      PWA_AUTH_TOKEN: ${PWA_AUTH_TOKEN:-}
       AGENT_NAME: ${AGENT_NAME:-Career Agent}
       MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
       MODEL_ID: ${MODEL_ID:-gpt-4o-mini}
