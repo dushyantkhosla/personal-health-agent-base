@@ -2,7 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj, opt, str, unknown as anyValue } from '@earendil-works/pi-schema';
-import { validateVegaLiteShape } from '../../app/src/lib/chart-spec';
+import { isRecord, validateVegaLiteShape, type ChartSpec } from '../../app/src/lib/chart-spec';
 
 /**
  * Declarative Vega-Lite v6 chart publishing for the Data Science specialist.
@@ -17,12 +17,6 @@ import { validateVegaLiteShape } from '../../app/src/lib/chart-spec';
 const WORKSPACE_DIR = process.env.WORKSPACE_DIR || '/workspace';
 const CHARTS_DIR = join(WORKSPACE_DIR, 'artifacts', 'charts');
 
-type JsonObject = Record<string, unknown>;
-
-function isPlainObject(value: unknown): value is JsonObject {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
-
 function slugify(value: string): string {
   const slug = value
     .trim()
@@ -33,11 +27,11 @@ function slugify(value: string): string {
   return slug || 'chart';
 }
 
-function describeEncoding(encoding: JsonObject): string {
+function describeEncoding(encoding: ChartSpec): string {
   const channels = Object.entries(encoding)
-    .filter(([, value]) => isPlainObject(value))
+    .filter(([, value]) => isRecord(value))
     .map(([channel, value]) => {
-      const def = value as JsonObject;
+      const def = value as ChartSpec;
       const field = typeof def.field === 'string' ? def.field : undefined;
       const type = typeof def.type === 'string' ? def.type : undefined;
       return `${channel}${field ? `=${field}` : ''}${type ? ` (${type})` : ''}`;
@@ -72,7 +66,7 @@ const publish_chart = defineTool({
     const shape = validateVegaLiteShape(raw.spec);
     if (!shape.valid) throw new Error(shape.error);
 
-    const spec: JsonObject = { ...shape.spec };
+    const spec: ChartSpec = { ...shape.spec };
     const title =
       (typeof raw.title === 'string' && raw.title.trim()) ||
       (typeof spec.title === 'string' && spec.title.trim()) ||
@@ -94,12 +88,12 @@ const publish_chart = defineTool({
     const mark =
       typeof spec.mark === 'string'
         ? spec.mark
-        : isPlainObject(spec.mark) && typeof spec.mark.type === 'string'
+        : isRecord(spec.mark) && typeof spec.mark.type === 'string'
           ? spec.mark.type
           : 'mark';
-    const encoding = isPlainObject(spec.encoding) ? describeEncoding(spec.encoding) : '';
-    const dataValues = Array.isArray((spec.data as JsonObject).values)
-      ? ((spec.data as JsonObject).values as unknown[]).length
+    const encoding = isRecord(spec.encoding) ? describeEncoding(spec.encoding) : '';
+    const dataValues = Array.isArray((spec.data as ChartSpec).values)
+      ? ((spec.data as ChartSpec).values as unknown[]).length
       : 0;
 
     const chart = {

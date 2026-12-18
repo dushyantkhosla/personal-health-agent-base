@@ -1,5 +1,5 @@
 import type { ErrorObject, ValidateFunction } from 'ajv';
-import { validateVegaLiteShape, type ChartSpec } from './chart-spec';
+import { isRecord, validateVegaLiteShape, type ChartSpec } from './chart-spec';
 
 // Shape checks live in one shared definition used by the tool and the browser.
 // Full Ajv schema validation is client-side and lazy below.
@@ -34,10 +34,6 @@ function getValidator(): Promise<ValidateFunction> {
     });
   }
   return validatorPromise;
-}
-
-function isRecord(value: unknown): value is ChartSpec {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function formatAjvErrors(errors: ErrorObject[] | null | undefined): string {

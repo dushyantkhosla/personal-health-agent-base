@@ -17,7 +17,7 @@ export type ChartShapeValidation =
   | { valid: true; spec: ChartSpec }
   | { valid: false; error: string };
 
-function isRecord(value: unknown): value is ChartSpec {
+export function isRecord(value: unknown): value is ChartSpec {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
