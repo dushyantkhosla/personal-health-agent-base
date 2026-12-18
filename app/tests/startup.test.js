@@ -35,6 +35,7 @@ test('configured server reaches ready, passes health, and seeds a conversation',
 
   const listResponse = await server.request('/api/conversations');
   assert.equal(listResponse.status, 200);
+  /** @type {{ conversations: Array<{ id: number }> }} */
   const { conversations } = await listResponse.json();
   assert.ok(conversations.some((conversation) => conversation.id === id));
 });

@@ -37,6 +37,7 @@ const ENV_KEYS_TO_RESET = [
   'NODE_ENV'
 ];
 
+/** @returns {{ root: string, dataDir: string, workspaceDir: string }} */
 function createTempLayout() {
   const root = mkdtempSync(join(tmpdir(), 'pha-test-'));
   const dataDir = join(root, 'data');
@@ -45,10 +46,12 @@ function createTempLayout() {
   return { root, dataDir, workspaceDir };
 }
 
+/** @param {{ root: string }} layout */
 function removeTempLayout(layout) {
   rmSync(layout.root, { recursive: true, force: true });
 }
 
+/** @returns {Promise<number>} */
 function freePort() {
   return new Promise((resolvePort, reject) => {
     const probe = createServer();
@@ -57,11 +60,23 @@ function freePort() {
     probe.listen(0, '127.0.0.1', () => {
       const address = probe.address();
       const port = typeof address === 'object' && address ? address.port : undefined;
-      probe.close((error) => (error ? reject(error) : resolvePort(port)));
+      probe.close((error) => {
+        if (error) reject(error);
+        else if (port === undefined) reject(new Error('Failed to allocate a loopback port.'));
+        else resolvePort(port);
+      });
     });
   });
 }
 
+/**
+ * @param {{
+ *   port: number,
+ *   dataDir: string,
+ *   workspaceDir: string,
+ *   overrides?: Record<string, string | undefined>
+ * }} options
+ */
 function buildEnv({ port, dataDir, workspaceDir, overrides = {} }) {
   const env = { ...process.env };
   for (const key of ENV_KEYS_TO_RESET) delete env[key];
@@ -91,6 +106,9 @@ function buildEnv({ port, dataDir, workspaceDir, overrides = {} }) {
   return env;
 }
 
+/**
+ * @param {NodeJS.ProcessEnv} env
+ */
 function spawnServer(env) {
   if (!existsSync(BUILD_ENTRY)) {
     throw new Error(`Build output missing at ${BUILD_ENTRY}; run "npm run build" first.`);
@@ -113,6 +131,7 @@ function spawnServer(env) {
     stderr += chunk;
   });
 
+  /** @type {{ code: number | null, signal: NodeJS.Signals | null } | undefined} */
   let exitResult;
   const exited = new Promise((resolveExit) => {
     child.once('exit', (code, signal) => {
@@ -147,13 +166,20 @@ function spawnServer(env) {
   };
 }
 
+/** @param {number} ms */
 function delay(ms) {
   return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
 }
 
+/**
+ * @param {string} baseUrl
+ * @param {ReturnType<typeof spawnServer>} server
+ * @param {number} [timeoutMs]
+ */
 async function waitForReady(baseUrl, server, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
-  let lastError;
+  /** @type {string} */
+  let lastError = '';
   while (Date.now() < deadline) {
     if (server.isExited()) {
       const result = server.exitResult();
@@ -166,20 +192,24 @@ async function waitForReady(baseUrl, server, timeoutMs = 20000) {
       if (response.ok) {
         const body = await response.json();
         if (body?.ready === true) return body;
-        lastError = new Error(`health response was not ready: ${JSON.stringify(body)}`);
+        lastError = `health response was not ready: ${JSON.stringify(body)}`;
       } else {
-        lastError = new Error(`GET /api/health returned ${response.status}`);
+        lastError = `GET /api/health returned ${response.status}`;
       }
     } catch (error) {
-      lastError = error;
+      lastError = error instanceof Error ? error.message : String(error);
     }
     await delay(100);
   }
   throw new Error(
-    `Server did not become ready within ${timeoutMs}ms: ${lastError?.message ?? 'unknown error'}\n${server.output()}`
+    `Server did not become ready within ${timeoutMs}ms: ${lastError || 'unknown error'}\n${server.output()}`
   );
 }
 
+/**
+ * @param {ReturnType<typeof spawnServer>} server
+ * @param {number} timeoutMs
+ */
 function waitForExit(server, timeoutMs) {
   return new Promise((resolveWait) => {
     if (server.isExited()) {
@@ -205,6 +235,13 @@ function waitForExit(server, timeoutMs) {
  * Start the built server against a throwaway data directory and copied workspace.
  * No model provider credentials are supplied; tests must exercise HTTP surfaces
  * that do not require a real model call.
+ */
+/**
+ * @param {{
+ *   env?: Record<string, string | undefined>,
+ *   prepareWorkspace?: (workspaceDir: string) => unknown | Promise<unknown>,
+ *   healthTimeoutMs?: number
+ * }} [options]
  */
 export async function startTestServer(options = {}) {
   const temp = createTempLayout();
@@ -238,6 +275,10 @@ export async function startTestServer(options = {}) {
     removeTempLayout(temp);
   }
 
+  /**
+   * @param {string} path
+   * @param {RequestInit & { token?: string | null }} [init]
+   */
   async function request(path, init = {}) {
     const { token = TEST_AUTH_TOKEN, headers, body, ...rest } = init;
     const finalHeaders = new Headers(headers);
@@ -285,6 +326,10 @@ export async function startTestServer(options = {}) {
 /**
  * Spawn the built server expecting startup to fail closed. Returns the exit
  * outcome and captured output; throws if the server keeps running.
+ */
+/**
+ * @param {Record<string, string | undefined>} [envOverrides]
+ * @param {{ timeoutMs?: number }} [options]
  */
 export async function expectStartupFailure(envOverrides = {}, options = {}) {
   const timeoutMs = options.timeoutMs ?? 8000;
