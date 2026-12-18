@@ -15,6 +15,7 @@ import {
   type ToolRegistration
 } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { indexedText } from '../../transcript-projection.ts';
 
 /* Tier 3: hot current-state Document (standing preferences / current state). */
 
@@ -79,24 +80,11 @@ function getHistoryDb(dataDir: string): HistoryDb {
   return historyDb;
 }
 
-function contentText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content.map((part) => {
-    if (!part || typeof part !== 'object') return '';
-    const block = part as Record<string, unknown>;
-    if (block.type === 'text' || block.type === 'thinking') return String(block.text ?? block.thinking ?? '');
-    if (block.type === 'toolCall') return `[tool ${String(block.name)}] ${JSON.stringify(block.arguments ?? {})}`;
-    if (block.type === 'image') return '[image]';
-    return '';
-  }).filter(Boolean).join('\n');
-}
-
 function entryDocument(entry: EntryRecord): { text: string; role: string; timestamp: number } | undefined {
   if (entry.kind === 'pi.system') return undefined; // Prompt snapshots are noise.
   const message = entry.model?.[0];
   if (!message) return undefined;
-  let text = contentText((message as { content?: unknown }).content);
+  let text = indexedText((message as { content?: unknown }).content);
   if (message.role === 'toolResult') text = `[tool result: ${message.toolName}] ${text}`;
   if (!text.trim()) return undefined;
   const ts = (message as { timestamp?: unknown }).timestamp;
