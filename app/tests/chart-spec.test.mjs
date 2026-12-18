@@ -5,29 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
-
-type ShapeResult = { valid: true; spec: unknown } | { valid: false; error: string };
-type Validator = (spec: unknown) => ShapeResult;
-type CorpusCase = { name: string; expected: 'accept' | 'reject'; spec: unknown };
-type Tool = { name: string; execute(args: Record<string, unknown>): Promise<unknown> };
-type ExtensionLike = { name: string; tools?: Tool[] };
-type LoaderModule = {
-  loadWorkspaceExtensions(
-    registry: { install(extension: ExtensionLike): void },
-    workspaceDir: string
-  ): Promise<{ loaded: string[]; errors: string[] }>;
-};
+import { chartSpecCorpus } from './chart-spec-corpus.mjs';
 
 const jiti = createJiti(import.meta.url, { moduleCache: false });
-const { validateVegaLiteShape: browserValidate } = await jiti.import<{ validateVegaLiteShape: Validator }>(
-  '../src/lib/charts.ts'
-);
-const { chartSpecCorpus } = await jiti.import<{ chartSpecCorpus: CorpusCase[] }>(
-  './chart-spec-corpus.ts'
-);
-const { loadWorkspaceExtensions } = await jiti.import<LoaderModule>(
-  '../src/lib/server/agent/loader.ts'
-);
+const { validateVegaLiteShape: browserValidate } = await jiti.import('../src/lib/charts.ts');
+const { loadWorkspaceExtensions } = await jiti.import('../src/lib/server/agent/loader.ts');
 
 // Mirror the production layout: /workspace/extensions/health-charts.ts imports the
 // shared validator from /app/src/lib/chart-spec.ts (here <tmp>/app/src/lib).
@@ -45,7 +27,7 @@ await copyFile(
 );
 process.env.WORKSPACE_DIR = workspaceDir;
 
-let publishTool: Tool | undefined;
+let publishTool;
 const load = await loadWorkspaceExtensions(
   {
     install(extension) {
@@ -59,8 +41,7 @@ const load = await loadWorkspaceExtensions(
 assert.deepEqual(load.errors, [], 'health-charts extension loads without errors');
 assert.ok(publishTool, 'publish_chart tool is registered');
 
-async function publishDecision(spec: unknown): Promise<{ accepted: boolean; error?: string }> {
-  if (!publishTool) throw new Error('publish_chart tool not loaded');
+async function publishDecision(spec) {
   try {
     await publishTool.execute({ name: 'shared-corpus', spec });
     return { accepted: true };

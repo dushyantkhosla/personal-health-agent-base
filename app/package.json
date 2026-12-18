@@ -8,8 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node build",
-    "test": "node --test test/*.test.ts",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.js tests/*.test.mjs"
   },
   "dependencies": {
     "@earendil-works/chord": "1.10.0",

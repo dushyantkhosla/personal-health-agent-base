@@ -1,9 +1,3 @@
-export type ChartSpecCorpusCase = {
-  name: string;
-  expected: 'accept' | 'reject';
-  spec: unknown;
-};
-
 const validSpec = {
   $schema: 'https://vega.github.io/schema/vega-lite/v6.json',
   data: {
@@ -23,7 +17,7 @@ const validSpec = {
  * Shared specimens asserted against both the browser renderer's validator and
  * the server-side `publish_chart` tool so the two sides cannot drift apart.
  */
-export const chartSpecCorpus: ChartSpecCorpusCase[] = [
+export const chartSpecCorpus = [
   { name: 'valid', expected: 'accept', spec: validSpec },
   {
     name: 'blocked-key',
