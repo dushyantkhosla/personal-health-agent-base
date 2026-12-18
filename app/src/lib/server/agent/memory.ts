@@ -128,9 +128,11 @@ async function indexNewEntries(
   harness: Harness,
   db: DatabaseSync,
   statements: HistoryStatements,
-  context: Context
+  context: Context,
+  conversationId?: number
 ): Promise<void> {
   for (const { id, latest } of await latestConversationEntries(harness, context)) {
+    if (conversationId !== undefined && id !== conversationId) continue;
     if (latest === undefined) continue;
     const row = statements.selectMax.get(id) as { max: number | null } | undefined;
     const indexedMax = row?.max;
@@ -189,7 +191,7 @@ export async function searchHistory(
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
   const { db, statements } = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, statements, context);
+  await indexNewEntries(harness, db, statements, context, args.conversationId);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet
