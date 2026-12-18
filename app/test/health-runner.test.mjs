@@ -46,12 +46,36 @@ function createStubRunner() {
         // Intentionally never finish the body.
         return;
       }
+      if (code.includes('PY_ERROR')) {
+        jsonResponse(res, 200, {
+          ok: false,
+          exit_code: 1,
+          timed_out: false,
+          duration_ms: 1,
+          stdout: '',
+          stderr: 'Traceback (most recent call last):\nValueError: boom\n',
+          truncated: { stdout: false, stderr: false }
+        });
+        return;
+      }
+      if (code.includes('LARGE_OUTPUT')) {
+        jsonResponse(res, 200, {
+          ok: true,
+          exit_code: 0,
+          timed_out: false,
+          duration_ms: 1,
+          stdout: `${'x'.repeat(100_250)}\n`,
+          stderr: '',
+          truncated: { stdout: false, stderr: false }
+        });
+        return;
+      }
       jsonResponse(res, 200, {
         ok: true,
         exit_code: 0,
         timed_out: false,
         duration_ms: 1,
-        stdout: '',
+        stdout: '42\n',
         stderr: '',
         truncated: { stdout: false, stderr: false }
       });
@@ -107,3 +131,45 @@ test(
     assert.match(text, /timed out after 11s/);
   }
 );
+
+test('normal runner responses are returned unchanged', async () => {
+  const result = await tool.execute({ code: 'print(6 * 7)', timeout_secs: 5 });
+
+  assert.equal(result.isError, undefined);
+  assert.deepEqual(result.details, {
+    tool: 'run_data_python',
+    runner: 'data-science-runner',
+    ok: true,
+    exit_code: 0,
+    timed_out: false,
+    duration_ms: 1,
+    truncated: false,
+    mount: '/workspace/health-data (read-only)'
+  });
+  assert.equal(result.output.map((part) => part.text ?? '').join('\n'), '42');
+});
+
+test('large runner output is truncated as before', async () => {
+  const result = await tool.execute({ code: 'print("LARGE_OUTPUT")', timeout_secs: 5 });
+
+  assert.equal(result.isError, undefined);
+  assert.equal(result.details.ok, true);
+  assert.equal(result.details.truncated, true);
+  assert.equal(result.details.exit_code, 0);
+  assert.equal('error' in result.details, false);
+  assert.equal(
+    result.output.map((part) => part.text ?? '').join('\n'),
+    `${'x'.repeat(100_000)}\n… [output truncated at 100000 chars]`
+  );
+});
+
+test('Python execution errors stay distinct from client timeouts in details', async () => {
+  const result = await tool.execute({ code: 'raise ValueError("PY_ERROR")', timeout_secs: 5 });
+
+  assert.equal(result.isError, true);
+  assert.equal(result.details.error, 'python_error');
+  assert.notEqual(result.details.error, 'runner_unreachable');
+  assert.equal(result.details.ok, false);
+  assert.equal(result.details.exit_code, 1);
+  assert.match(result.output.map((part) => part.text ?? '').join('\n'), /ValueError: boom/);
+});
