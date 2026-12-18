@@ -121,3 +121,20 @@ test('health returns 503 naming workspace extensions that failed to load', async
     await server.stop();
   }
 });
+
+test('health returns 503 when the configured model is not in the catalog', async () => {
+  const server = await startHealthServer({
+    modelProvider: 'openai',
+    modelId: 'not-a-real-model-id'
+  });
+  try {
+    const response = await health(server);
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.status, 'error');
+    assert.equal(body.ready, false);
+    assert.match(JSON.stringify(body), /openai\/not-a-real-model-id/);
+  } finally {
+    await server.stop();
+  }
+});
