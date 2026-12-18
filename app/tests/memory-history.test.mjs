@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
-import { searchHistory } from '../src/lib/server/agent/memory.ts';
+import { createHarnessHistorySource, searchHistory } from '../src/lib/server/agent/history.ts';
 
 let rootDir;
 let caseDir;
@@ -165,7 +165,7 @@ test('history indexing preserves indexed text for structured message content', a
     BACKGROUND_CONTEXT
   );
 
-  const output = await searchHistory(harness, historyDir, { query: 'reasoning' }, BACKGROUND_CONTEXT);
+  const output = await searchHistory(createHarnessHistorySource(harness), historyDir, { query: 'reasoning' }, BACKGROUND_CONTEXT);
   assert.match(output, new RegExp(`conversation=${conversation.id}\\b`));
   assert.match(output, /role=assistant/);
   assert.match(output, /\[reasoning\]/);
@@ -185,7 +185,7 @@ test('scoped search returns only the requested conversation and indexes no unrel
   ]);
 
   const output = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'scoped needle', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -212,7 +212,7 @@ test('scoped search does not scan or read unrelated conversations', async () => 
   const guardedHarness = poisonUnrelatedConversations(harness, targetId);
 
   const output = await searchHistory(
-    guardedHarness,
+    createHarnessHistorySource(guardedHarness),
     historyDir,
     { query: 'poison guard', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -233,7 +233,7 @@ test('unscoped search still finds and indexes entries across all conversations',
     { text: 'beacon second conversation entry', timestamp: 1_700_000_005_000 }
   ]);
 
-  const output = await searchHistory(harness, historyDir, { query: 'beacon' }, BACKGROUND_CONTEXT);
+  const output = await searchHistory(createHarnessHistorySource(harness), historyDir, { query: 'beacon' }, BACKGROUND_CONTEXT);
 
   assert.match(output, new RegExp(`conversation=${firstId}\\b`));
   assert.match(output, new RegExp(`conversation=${secondId}\\b`));
@@ -262,7 +262,7 @@ test('initial history indexing yields to the event loop between pages', async ()
   }, BACKGROUND_CONTEXT);
 
   let completed = false;
-  const pending = searchHistory(harness, historyDir, { query: 'yield probe' }, BACKGROUND_CONTEXT).then(
+  const pending = searchHistory(createHarnessHistorySource(harness), historyDir, { query: 'yield probe' }, BACKGROUND_CONTEXT).then(
     (output) => {
       completed = true;
       return output;
@@ -295,7 +295,7 @@ test('repeated scoped searches stay incremental and append-only', async () => {
   ]);
 
   const firstOutput = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'alpha', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -308,7 +308,7 @@ test('repeated scoped searches stay incremental and append-only', async () => {
   assert.equal(ftsRowCount(historyDir), 2);
 
   const repeatedOutput = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'beta', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -321,7 +321,7 @@ test('repeated scoped searches stay incremental and append-only', async () => {
   await appendMessage(unrelatedId, 'journal omega unrelated update', 1_700_000_021_000);
 
   const appendedOutput = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'gamma', conversationId: targetId },
     BACKGROUND_CONTEXT
@@ -334,7 +334,7 @@ test('repeated scoped searches stay incremental and append-only', async () => {
   assert.equal(new Set(afterAppend.map((row) => `${row.conversationId}:${row.entryId}`)).size, 3);
   assert.equal(ftsRowCount(historyDir), 3);
 
-  const allOutput = await searchHistory(harness, historyDir, { query: 'journal' }, BACKGROUND_CONTEXT);
+  const allOutput = await searchHistory(createHarnessHistorySource(harness), historyDir, { query: 'journal' }, BACKGROUND_CONTEXT);
   assert.match(allOutput, new RegExp(`conversation=${targetId}\\b`));
   assert.match(allOutput, new RegExp(`conversation=${unrelatedId}\\b`));
   assert.deepEqual(indexedRows(historyDir), [
@@ -356,7 +356,7 @@ test('scoped search for an empty or missing conversation indexes nothing else', 
   );
 
   const emptyOutput = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'missing probe', conversationId: empty.id },
     BACKGROUND_CONTEXT
@@ -364,7 +364,7 @@ test('scoped search for an empty or missing conversation indexes nothing else', 
   assert.equal(emptyOutput, 'No matching history.');
 
   const missingOutput = await searchHistory(
-    harness,
+    createHarnessHistorySource(harness),
     historyDir,
     { query: 'missing probe', conversationId: 987_654_321 },
     BACKGROUND_CONTEXT
