@@ -10,7 +10,6 @@ import {
   section,
   type Registry
 } from '@earendil-works/pi-durable';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { CodingTools, createReadTool } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
@@ -18,6 +17,7 @@ import { listArtifacts, WORKSPACE_DIR } from '../artifacts';
 import { discoverWorkspace, renderDiscovery } from './discovery';
 import { loadWorkspaceExtensions } from './loader';
 import { createMemoryTools, MemoryDoc, renderMemory } from './memory';
+import { createAgentExecutionEnv } from './shell-env';
 
 const DATA_DIR = process.env.DATA_DIR || '/data';
 const AGENT_NAME = process.env.AGENT_NAME || 'Assistant';
@@ -59,13 +59,6 @@ function discoverWorkspaceForTurn(input: object) {
   return discovery;
 }
 
-function ensureBinOnPath(workspaceDir: string): string {
-  const binDir = join(workspaceDir, 'bin');
-  const current = process.env.PATH ?? '';
-  if (!current.split(':').includes(binDir)) process.env.PATH = `${binDir}:${current}`;
-  return process.env.PATH!;
-}
-
 /**
  * Singleton Harness: Pi Durable SQLite is single-owner, so this one Node
  * process (SvelteKit adapter-node) is the only opener of /data/agent.sqlite.
@@ -78,7 +71,6 @@ export function getRuntime(): Promise<AgentRuntime> {
 async function initializeRuntime(): Promise<AgentRuntime> {
   mkdirSync(DATA_DIR, { recursive: true });
   mkdirSync(join(WORKSPACE_DIR, 'artifacts'), { recursive: true });
-  const pathWithBin = ensureBinOnPath(WORKSPACE_DIR);
   const models = builtinModels();
   // Fall back to the provider's first catalog model when MODEL_ID is omitted.
   const modelId = process.env.MODEL_ID || process.env.PI_MODEL || models.getModels(MODEL_PROVIDER)[0]?.id || 'gpt-4o-mini';
@@ -154,9 +146,10 @@ async function initializeRuntime(): Promise<AgentRuntime> {
     {
       models,
       registry,
-      // All coding tools are scoped to /workspace via NodeExecutionEnv.
+      // All coding tools are scoped to /workspace, and shells get a whitelisted env
+      // (PATH/HOME/locale/temp) rather than server secrets, for every conversation role.
       env: ({ cwd }) =>
-        new NodeExecutionEnv({ cwd: cwd ?? WORKSPACE_DIR, shellEnv: { ...process.env, PATH: pathWithBin } }),
+        createAgentExecutionEnv({ cwd: cwd ?? WORKSPACE_DIR, workspaceDir: WORKSPACE_DIR }),
       settings: { toolExecution: 'parallel', retry: { maxRetries: 3 } },
       onReport: (report) => {
         const message = report.error instanceof Error ? report.error.message : String(report.error);
