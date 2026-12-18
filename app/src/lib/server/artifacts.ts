@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, realpath, stat } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
 
 export const WORKSPACE_DIR = process.env.WORKSPACE_DIR ?? '/workspace';
@@ -48,10 +48,26 @@ async function walk(dir: string, items: ArtifactInfo[], depth: number): Promise<
   }
 }
 
-/** Resolve a client-supplied relative artifact path without allowing path traversal. */
-export function resolveArtifactPath(relativePath: string): string | undefined {
-  const base = resolve(ARTIFACTS_DIR);
-  const target = resolve(base, relativePath);
+/**
+ * Resolve a client-supplied relative artifact path, confining it to the real
+ * artifacts directory after following symlinks on both the base and target.
+ * Returns the resolved target path that the caller should open.
+ */
+export async function resolveArtifactPath(relativePath: string): Promise<string | undefined> {
+  let base: string;
+  try {
+    base = await realpath(ARTIFACTS_DIR);
+  } catch {
+    return undefined;
+  }
+  const candidate = resolve(base, relativePath);
+  if (candidate !== base && !candidate.startsWith(base + sep)) return undefined;
+  let target: string;
+  try {
+    target = await realpath(candidate);
+  } catch {
+    return undefined;
+  }
   if (target !== base && !target.startsWith(base + sep)) return undefined;
   return target;
 }

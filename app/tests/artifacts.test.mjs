@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -80,6 +80,11 @@ before(async () => {
   await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
   await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   await writeFile(join(artifacts, 'empty.txt'), '');
+  const outside = join(tempDir, 'outside');
+  await mkdir(outside, { recursive: true });
+  await writeFile(join(outside, 'secret.txt'), 'outside secret\n');
+  await symlink(join(outside, 'secret.txt'), join(artifacts, 'escape.txt'));
+  await symlink(outside, join(artifacts, 'escape-dir'));
   const large = await open(join(artifacts, 'large.bin'), 'w');
   const largeChunk = Buffer.alloc(1024 * 1024, 0x61);
   for (let i = 0; i < LARGE_ARTIFACT_BYTES / largeChunk.length; i++) {
@@ -242,5 +247,14 @@ test('ordinary artifacts keep inline and download behavior', async () => {
       `${name}?inline=1 disposition`
     );
     await inline.body?.cancel();
+  }
+});
+
+test('symlinks inside artifacts pointing outside are refused', async () => {
+  for (const path of ['escape.txt', 'escape-dir/secret.txt']) {
+    const response = await requestArtifact(path);
+    assert.equal(response.status, 400, `${path} should be refused`);
+    const body = await response.json();
+    assert.equal(body.error, 'Invalid path');
   }
 });
