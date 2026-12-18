@@ -17,7 +17,7 @@ export type HistorySource = {
   latestEntries(
     conversationId: ConversationRecord['id'] | undefined,
     context: Context
-  ): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>>;
+  ): Promise<Array<{ id: ConversationRecord['id']; latestEntryId: EntryId | undefined }>>;
   entryPages(
     conversationId: ConversationRecord['id'],
     minEntryId: EntryId | undefined,
@@ -33,19 +33,19 @@ export function createHarnessHistorySource(harness: Harness): HistorySource {
         return harness.commit(async (tx) => {
           const id = conversationId;
           if (!(await tx.conversation(id))) return [];
-          const latest = await tx.latestEntryId(id);
-          return latest === undefined ? [] : [{ id, latest }];
+          const latestEntryId = await tx.latestEntryId(id);
+          return latestEntryId === undefined ? [] : [{ id, latestEntryId }];
         }, context);
       }
       // The Session caches each conversation's newest visible entry ID and updates it on every commit,
       // so unchanged conversations cost no history reads here.
       return harness.commit(async (tx) => {
-        const conversations: Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }> = [];
+        const conversations: Array<{ id: ConversationRecord['id']; latestEntryId: EntryId | undefined }> = [];
         let cursor: Cursor | undefined;
         for (;;) {
           const page = await tx.scanConversations({ order: 'ascending' }, 256, cursor);
           for (const record of page.items) {
-            conversations.push({ id: record.id, latest: await tx.latestEntryId(record.id) });
+            conversations.push({ id: record.id, latestEntryId: await tx.latestEntryId(record.id) });
           }
           if (!page.next) break;
           cursor = page.next;
@@ -184,10 +184,10 @@ async function indexNewEntries(
   context: Context,
   conversationId?: ConversationRecord['id']
 ): Promise<void> {
-  for (const { id, latest } of await source.latestEntries(conversationId, context)) {
-    if (latest === undefined) continue;
+  for (const { id, latestEntryId } of await source.latestEntries(conversationId, context)) {
+    if (latestEntryId === undefined) continue;
     const indexedMax = store.maxIndexedEntryId(id);
-    if (indexedMax != null && latest <= indexedMax) continue;
+    if (indexedMax != null && latestEntryId <= indexedMax) continue;
     const minEntryId = indexedMax != null ? ((indexedMax + 1) as EntryId) : undefined;
     for await (const page of source.entryPages(id, minEntryId, context)) {
       store.insertPage(

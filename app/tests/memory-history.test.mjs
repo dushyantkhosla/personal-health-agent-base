@@ -236,7 +236,7 @@ test('searchHistory indexes only what a recording source yields for the requeste
   const recording = recordingSource({
     allowedId: 7,
     async latestEntries(conversationId) {
-      return [{ id: conversationId, latest: 1 }];
+      return [{ id: conversationId, latestEntryId: 1 }];
     },
     async *entryPages() {
       yield {
@@ -466,7 +466,7 @@ test('entry conversion skips system snapshots and prefixes tool results', async 
   const historyDir = join(caseDir, 'history');
   const recording = recordingSource({
     async latestEntries() {
-      return [{ id: 11, latest: 3 }];
+      return [{ id: 11, latestEntryId: 3 }];
     },
     async *entryPages() {
       yield {
