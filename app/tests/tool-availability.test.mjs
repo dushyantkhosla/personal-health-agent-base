@@ -115,3 +115,87 @@ test('orchestrator keeps memory-writing tools while specialist children lack the
     assert.equal(childTools.has('forget'), false, `${specialist} child lacks forget`);
   }
 });
+
+test('orchestrator keeps reload_harness while specialist children lack it', async () => {
+  const orchestrator = await createAgentConversation(runtime);
+  const orchestratorTools = await toolNames(orchestrator);
+  assert.ok(orchestratorTools.has('reload_harness'), 'orchestrator exposes reload_harness');
+
+  for (const specialist of SPECIALIST_TOOLS) {
+    const { child } = await createChildByInvokingSpecialist(specialist);
+    const childTools = await toolNames(child);
+    assert.equal(
+      childTools.has('reload_harness'),
+      false,
+      `${specialist} child lacks reload_harness`
+    );
+  }
+});
+
+test('specialist research and data-science code tools are unaffected', async () => {
+  const expectedTools = {
+    invoke_data_science: [
+      'read',
+      'write',
+      'edit',
+      'bash',
+      'search_history',
+      'list_artifacts',
+      'publish_chart',
+      'codemode',
+      'run_python',
+      'run_data_python'
+    ],
+    invoke_health_expert: [
+      'read',
+      'search_history',
+      'list_artifacts',
+      'search_health_sources',
+      'fetch_health_source'
+    ],
+    invoke_health_coach: [
+      'read',
+      'search_history',
+      'list_artifacts',
+      'search_health_sources',
+      'fetch_health_source'
+    ]
+  };
+  const removedFromExperts = [
+    'write',
+    'edit',
+    'bash',
+    'publish_chart',
+    'codemode',
+    'run_python',
+    'run_data_python'
+  ];
+
+  for (const [specialist, expected] of Object.entries(expectedTools)) {
+    const { child } = await createChildByInvokingSpecialist(specialist);
+    const childTools = await toolNames(child);
+    for (const toolName of expected) {
+      assert.ok(childTools.has(toolName), `${specialist} child keeps ${toolName}`);
+    }
+    if (specialist !== 'invoke_data_science') {
+      for (const toolName of removedFromExperts) {
+        assert.equal(
+          childTools.has(toolName),
+          false,
+          `${specialist} child still excludes ${toolName}`
+        );
+      }
+    } else {
+      assert.equal(
+        childTools.has('search_health_sources'),
+        false,
+        'data-science child still excludes research tools'
+      );
+      assert.equal(
+        childTools.has('fetch_health_source'),
+        false,
+        'data-science child still excludes research tools'
+      );
+    }
+  }
+});

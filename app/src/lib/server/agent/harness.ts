@@ -126,10 +126,10 @@ async function initializeRuntime(): Promise<AgentRuntime> {
   const memoryTools = createMemoryTools(() => harnessRef, DATA_DIR);
 
   // Orchestrator-only capability set: specialists remove this extension so
-  // profile-memory writes physically stay with the user-facing conversation.
+  // profile-memory writes and harness reload physically stay with the user-facing conversation.
   const orchestratorExtension = defineExtension({
     name: 'agent-orchestrator',
-    tools: [...memoryTools.write]
+    tools: [...memoryTools.write, reload_harness]
   });
 
   const coreExtension = defineExtension({
@@ -146,8 +146,7 @@ async function initializeRuntime(): Promise<AgentRuntime> {
       ...memoryTools.read,
       // Read-only file inspection helper marked replay-safe; bash/write/edit stay unsafe.
       { ...createReadTool(), replay: 'safe' as const },
-      list_artifacts,
-      reload_harness
+      list_artifacts
     ]
   });
 
