@@ -104,8 +104,17 @@ function entryDocument(entry: EntryRecord): { text: string; role: string; timest
 
 async function latestConversationEntries(
   harness: Harness,
-  context: Context
+  context: Context,
+  conversationId?: number
 ): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>> {
+  if (conversationId !== undefined) {
+    // Scoped searches only inspect the requested conversation; never scan unrelated transcripts.
+    return harness.commit(async (tx) => {
+      const id = conversationId as ConversationRecord['id'];
+      const latest = await tx.latestEntryId(id);
+      return latest === undefined ? [] : [{ id, latest }];
+    }, context);
+  }
   // The Session caches each conversation's newest visible entry ID and updates it on every commit,
   // so unchanged conversations cost no history reads here.
   return harness.commit(async (tx) => {
@@ -131,8 +140,7 @@ async function indexNewEntries(
   context: Context,
   conversationId?: number
 ): Promise<void> {
-  for (const { id, latest } of await latestConversationEntries(harness, context)) {
-    if (conversationId !== undefined && id !== conversationId) continue;
+  for (const { id, latest } of await latestConversationEntries(harness, context, conversationId)) {
     if (latest === undefined) continue;
     const row = statements.selectMax.get(id) as { max: number | null } | undefined;
     const indexedMax = row?.max;

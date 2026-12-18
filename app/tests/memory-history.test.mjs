@@ -63,6 +63,41 @@ function indexedRows(historyDir) {
   }
 }
 
+function poisonUnrelatedConversations(realHarness, allowedId) {
+  const rejected = (what) => new Error(`scoped search must not ${what}`);
+  return {
+    async commit(change, context, options) {
+      return realHarness.commit(async (tx) => {
+        const guarded = new Proxy(tx, {
+          get(target, property) {
+            if (property === 'scanConversations') {
+              return () => {
+                throw rejected('scan all conversations');
+              };
+            }
+            if (property === 'conversation') {
+              return (id, ...args) => {
+                if (id !== allowedId) throw rejected(`read unrelated conversation ${id}`);
+                return target.conversation(id, ...args);
+              };
+            }
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          }
+        });
+        return change(guarded);
+      }, context, options);
+    },
+    async scanConversations() {
+      throw rejected('scan all conversations');
+    },
+    async conversation(id, context) {
+      if (id !== allowedId) throw rejected(`read unrelated conversation ${id}`);
+      return realHarness.conversation(id, context);
+    }
+  };
+}
+
 test('scoped search returns only the requested conversation and indexes no unrelated conversation', async () => {
   const historyDir = join(dataDir, 'history-scoped-only');
   const targetId = await seedConversation([
@@ -86,5 +121,28 @@ test('scoped search returns only the requested conversation and indexes no unrel
     false,
     `scoped output included unrelated conversation:\n${output}`
   );
+  assert.deepEqual(indexedRows(historyDir), [{ conversationId: targetId, count: 1 }]);
+});
+
+test('scoped search does not scan or read unrelated conversations', async () => {
+  const historyDir = join(dataDir, 'history-poisoned');
+  const targetId = await seedConversation([
+    { text: 'poison guard target record', timestamp: 1_700_000_002_000 }
+  ]);
+  const unrelatedId = await seedConversation([
+    { text: 'poison guard unrelated record', timestamp: 1_700_000_003_000 }
+  ]);
+  const guardedHarness = poisonUnrelatedConversations(harness, targetId);
+
+  const output = await searchHistory(
+    guardedHarness,
+    historyDir,
+    { query: 'poison guard', conversationId: targetId },
+    BACKGROUND_CONTEXT
+  );
+
+  assert.match(output, new RegExp(`conversation=${targetId}\\b`));
+  assert.match(output, /target record/);
+  assert.equal(output.includes(`conversation=${unrelatedId}`), false);
   assert.deepEqual(indexedRows(historyDir), [{ conversationId: targetId, count: 1 }]);
 });
