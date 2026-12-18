@@ -111,6 +111,7 @@ async function latestConversationEntries(
     // Scoped searches only inspect the requested conversation; never scan unrelated transcripts.
     return harness.commit(async (tx) => {
       const id = conversationId as ConversationRecord['id'];
+      if (!(await tx.conversation(id))) return [];
       const latest = await tx.latestEntryId(id);
       return latest === undefined ? [] : [{ id, latest }];
     }, context);

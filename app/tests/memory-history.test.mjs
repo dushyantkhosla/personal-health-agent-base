@@ -3,19 +3,24 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { searchHistory } from '../src/lib/server/agent/memory.ts';
 
-let dataDir;
+let rootDir;
+let caseDir;
 let harness;
 
-before(async () => {
-  dataDir = mkdtempSync(join(tmpdir(), 'pha-memory-history-'));
-  const storage = await openNodeSqliteStorage(join(dataDir, 'agent.sqlite'));
+before(() => {
+  rootDir = mkdtempSync(join(tmpdir(), 'pha-memory-history-'));
+});
+
+beforeEach(async () => {
+  caseDir = mkdtempSync(join(rootDir, 'case-'));
+  const storage = await openNodeSqliteStorage(join(caseDir, 'agent.sqlite'));
   harness = await Harness.open(
     storage,
     { models: builtinModels(), registry: createRegistry() },
@@ -23,10 +28,25 @@ before(async () => {
   );
 });
 
-after(async () => {
+afterEach(async () => {
   await harness?.close(BACKGROUND_CONTEXT);
-  if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+  harness = undefined;
 });
+
+after(() => {
+  if (rootDir) rmSync(rootDir, { recursive: true, force: true });
+});
+
+async function appendMessage(conversationId, text, timestamp) {
+  await harness.commit(
+    (tx) =>
+      tx.appendEntry(conversationId, {
+        kind: 'test.message',
+        model: [{ role: 'user', content: text, timestamp }]
+      }),
+    BACKGROUND_CONTEXT
+  );
+}
 
 async function seedConversation(entries) {
   const conversation = await harness.commit(
@@ -34,22 +54,23 @@ async function seedConversation(entries) {
     BACKGROUND_CONTEXT
   );
   for (const entry of entries) {
-    await harness.commit(
-      (tx) =>
-        tx.appendEntry(conversation.id, {
-          kind: 'test.message',
-          model: [{ role: 'user', content: entry.text, timestamp: entry.timestamp }]
-        }),
-      BACKGROUND_CONTEXT
-    );
+    await appendMessage(conversation.id, entry.text, entry.timestamp);
   }
   return conversation.id;
 }
 
-function indexedRows(historyDir) {
+function withHistoryDb(historyDir, read) {
   const db = new DatabaseSync(join(historyDir, 'history.sqlite'));
   try {
-    return db
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+
+function indexedRows(historyDir) {
+  return withHistoryDb(historyDir, (db) =>
+    db
       .prepare(
         `SELECT conversation_id AS conversationId, COUNT(*) AS count
          FROM indexed_entries
@@ -57,10 +78,28 @@ function indexedRows(historyDir) {
          ORDER BY conversation_id`
       )
       .all()
-      .map((row) => ({ conversationId: Number(row.conversationId), count: Number(row.count) }));
-  } finally {
-    db.close();
-  }
+      .map((row) => ({ conversationId: Number(row.conversationId), count: Number(row.count) }))
+  );
+}
+
+function entryRows(historyDir) {
+  return withHistoryDb(historyDir, (db) =>
+    db
+      .prepare(
+        `SELECT conversation_id AS conversationId, entry_id AS entryId
+         FROM indexed_entries
+         ORDER BY conversation_id, entry_id`
+      )
+      .all()
+      .map((row) => ({ conversationId: Number(row.conversationId), entryId: Number(row.entryId) }))
+  );
+}
+
+function ftsRowCount(historyDir) {
+  return withHistoryDb(historyDir, (db) => {
+    const row = db.prepare('SELECT COUNT(*) AS count FROM history_fts').get();
+    return Number(row.count);
+  });
 }
 
 function poisonUnrelatedConversations(realHarness, allowedId) {
@@ -99,7 +138,7 @@ function poisonUnrelatedConversations(realHarness, allowedId) {
 }
 
 test('scoped search returns only the requested conversation and indexes no unrelated conversation', async () => {
-  const historyDir = join(dataDir, 'history-scoped-only');
+  const historyDir = join(caseDir, 'history');
   const targetId = await seedConversation([
     { text: 'scoped needle target record', timestamp: 1_700_000_000_000 }
   ]);
@@ -125,7 +164,7 @@ test('scoped search returns only the requested conversation and indexes no unrel
 });
 
 test('scoped search does not scan or read unrelated conversations', async () => {
-  const historyDir = join(dataDir, 'history-poisoned');
+  const historyDir = join(caseDir, 'history');
   const targetId = await seedConversation([
     { text: 'poison guard target record', timestamp: 1_700_000_002_000 }
   ]);
@@ -145,4 +184,114 @@ test('scoped search does not scan or read unrelated conversations', async () => 
   assert.match(output, /target record/);
   assert.equal(output.includes(`conversation=${unrelatedId}`), false);
   assert.deepEqual(indexedRows(historyDir), [{ conversationId: targetId, count: 1 }]);
+});
+
+test('unscoped search still finds and indexes entries across all conversations', async () => {
+  const historyDir = join(caseDir, 'history');
+  const firstId = await seedConversation([
+    { text: 'beacon first conversation entry', timestamp: 1_700_000_004_000 }
+  ]);
+  const secondId = await seedConversation([
+    { text: 'beacon second conversation entry', timestamp: 1_700_000_005_000 }
+  ]);
+
+  const output = await searchHistory(harness, historyDir, { query: 'beacon' }, BACKGROUND_CONTEXT);
+
+  assert.match(output, new RegExp(`conversation=${firstId}\\b`));
+  assert.match(output, new RegExp(`conversation=${secondId}\\b`));
+  assert.deepEqual(indexedRows(historyDir), [
+    { conversationId: firstId, count: 1 },
+    { conversationId: secondId, count: 1 }
+  ]);
+});
+
+test('repeated scoped searches stay incremental and append-only', async () => {
+  const historyDir = join(caseDir, 'history');
+  const targetId = await seedConversation([
+    { text: 'journal alpha one', timestamp: 1_700_000_010_000 },
+    { text: 'journal beta two', timestamp: 1_700_000_011_000 }
+  ]);
+  const unrelatedId = await seedConversation([
+    { text: 'journal omega unrelated', timestamp: 1_700_000_012_000 }
+  ]);
+
+  const firstOutput = await searchHistory(
+    harness,
+    historyDir,
+    { query: 'alpha', conversationId: targetId },
+    BACKGROUND_CONTEXT
+  );
+  assert.match(firstOutput, /alpha/);
+  assert.equal(firstOutput.includes(`conversation=${unrelatedId}`), false);
+  assert.deepEqual(indexedRows(historyDir), [{ conversationId: targetId, count: 2 }]);
+  const before = entryRows(historyDir);
+  assert.equal(before.length, 2);
+  assert.equal(ftsRowCount(historyDir), 2);
+
+  const repeatedOutput = await searchHistory(
+    harness,
+    historyDir,
+    { query: 'beta', conversationId: targetId },
+    BACKGROUND_CONTEXT
+  );
+  assert.match(repeatedOutput, /beta/);
+  assert.deepEqual(entryRows(historyDir), before);
+  assert.equal(ftsRowCount(historyDir), 2);
+
+  await appendMessage(targetId, 'journal gamma three', 1_700_000_020_000);
+  await appendMessage(unrelatedId, 'journal omega unrelated update', 1_700_000_021_000);
+
+  const appendedOutput = await searchHistory(
+    harness,
+    historyDir,
+    { query: 'gamma', conversationId: targetId },
+    BACKGROUND_CONTEXT
+  );
+  assert.match(appendedOutput, /gamma/);
+  assert.equal(appendedOutput.includes(`conversation=${unrelatedId}`), false);
+  const afterAppend = entryRows(historyDir);
+  assert.equal(afterAppend.length, 3);
+  assert.deepEqual(afterAppend.slice(0, 2), before);
+  assert.equal(new Set(afterAppend.map((row) => `${row.conversationId}:${row.entryId}`)).size, 3);
+  assert.equal(ftsRowCount(historyDir), 3);
+
+  const allOutput = await searchHistory(harness, historyDir, { query: 'journal' }, BACKGROUND_CONTEXT);
+  assert.match(allOutput, new RegExp(`conversation=${targetId}\\b`));
+  assert.match(allOutput, new RegExp(`conversation=${unrelatedId}\\b`));
+  assert.deepEqual(indexedRows(historyDir), [
+    { conversationId: targetId, count: 3 },
+    { conversationId: unrelatedId, count: 2 }
+  ]);
+  assert.deepEqual(entryRows(historyDir).slice(0, 3), afterAppend);
+  assert.equal(ftsRowCount(historyDir), 5);
+});
+
+test('scoped search for an empty or missing conversation indexes nothing else', async () => {
+  const historyDir = join(caseDir, 'history');
+  await seedConversation([
+    { text: 'missing probe unrelated entry', timestamp: 1_700_000_030_000 }
+  ]);
+  const empty = await harness.commit(
+    (tx) => tx.createConversation({ ownership: { kind: 'ownerless' } }),
+    BACKGROUND_CONTEXT
+  );
+
+  const emptyOutput = await searchHistory(
+    harness,
+    historyDir,
+    { query: 'missing probe', conversationId: empty.id },
+    BACKGROUND_CONTEXT
+  );
+  assert.equal(emptyOutput, 'No matching history.');
+
+  const missingOutput = await searchHistory(
+    harness,
+    historyDir,
+    { query: 'missing probe', conversationId: 987_654_321 },
+    BACKGROUND_CONTEXT
+  );
+  assert.equal(missingOutput, 'No matching history.');
+
+  assert.deepEqual(indexedRows(historyDir), []);
+  assert.equal(ftsRowCount(historyDir), 0);
 });
