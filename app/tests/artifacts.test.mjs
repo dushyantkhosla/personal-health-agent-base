@@ -1,7 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -14,6 +14,7 @@ let server;
 let baseUrl;
 let tempDir;
 let serverLogs = '';
+const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -73,6 +74,10 @@ before(async () => {
   await writeFile(join(artifacts, 'report.pdf'), '%PDF-1.4\n');
   await writeFile(join(artifacts, 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
+  const oversized = await open(join(artifacts, 'too-large.bin'), 'w');
+  await oversized.truncate(MAX_ARTIFACT_BYTES + 1);
+  await oversized.close();
+
   const port = await freePort();
   baseUrl = `http://127.0.0.1:${port}`;
   server = spawn(process.execPath, ['build'], {
@@ -131,6 +136,16 @@ test('artifact file responses carry a sandboxing Content-Security-Policy header'
     );
     await response.body?.cancel();
   }
+});
+
+test('artifacts above the 50 MiB cap are refused with a clear 413 response', async () => {
+  const response = await requestArtifact('too-large.bin');
+  assert.equal(response.status, 413, `oversized artifact status (logs: ${serverLogs})`);
+  const body = await response.json();
+  assert.equal(typeof body.error, 'string');
+  assert.match(body.error, /too large/i);
+  assert.equal(body.maxBytes, MAX_ARTIFACT_BYTES);
+  assert.equal(body.size, MAX_ARTIFACT_BYTES + 1);
 });
 
 test('ordinary artifacts keep inline and download behavior', async () => {

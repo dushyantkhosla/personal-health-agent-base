@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { resolveArtifactPath } from '$lib/server/artifacts';
+import { MAX_ARTIFACT_BYTES, resolveArtifactPath } from '$lib/server/artifacts';
 
 const MIME: Record<string, string> = {
   '.pdf': 'application/pdf',
@@ -25,6 +25,12 @@ export const GET: RequestHandler = async ({ params, url }) => {
   try {
     const info = await stat(target);
     if (!info.isFile()) return json({ error: 'Not a file' }, { status: 404 });
+    if (info.size > MAX_ARTIFACT_BYTES) {
+      return json(
+        { error: `Artifact too large (max ${MAX_ARTIFACT_BYTES} bytes)`, maxBytes: MAX_ARTIFACT_BYTES, size: info.size },
+        { status: 413 }
+      );
+    }
     const data = await readFile(target);
     const filename = basename(target);
     const extension = extname(filename).toLowerCase();

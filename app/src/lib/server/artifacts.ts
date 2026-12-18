@@ -3,6 +3,7 @@ import { join, relative, resolve, sep } from 'node:path';
 
 export const WORKSPACE_DIR = process.env.WORKSPACE_DIR ?? '/workspace';
 export const ARTIFACTS_DIR = join(WORKSPACE_DIR, 'artifacts');
+export const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 
 export type ArtifactInfo = {
   path: string;
