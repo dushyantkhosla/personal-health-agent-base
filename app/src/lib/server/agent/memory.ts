@@ -104,8 +104,18 @@ function entryDocument(entry: EntryRecord): { text: string; role: string; timest
 
 async function latestConversationEntries(
   harness: Harness,
-  context: Context
+  context: Context,
+  conversationId?: number
 ): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>> {
+  if (conversationId !== undefined) {
+    // Scoped searches only inspect the requested conversation; never scan unrelated transcripts.
+    return harness.commit(async (tx) => {
+      const id = conversationId as ConversationRecord['id'];
+      if (!(await tx.conversation(id))) return [];
+      const latest = await tx.latestEntryId(id);
+      return latest === undefined ? [] : [{ id, latest }];
+    }, context);
+  }
   // The Session caches each conversation's newest visible entry ID and updates it on every commit,
   // so unchanged conversations cost no history reads here.
   return harness.commit(async (tx) => {
@@ -128,9 +138,10 @@ async function indexNewEntries(
   harness: Harness,
   db: DatabaseSync,
   statements: HistoryStatements,
-  context: Context
+  context: Context,
+  conversationId?: number
 ): Promise<void> {
-  for (const { id, latest } of await latestConversationEntries(harness, context)) {
+  for (const { id, latest } of await latestConversationEntries(harness, context, conversationId)) {
     if (latest === undefined) continue;
     const row = statements.selectMax.get(id) as { max: number | null } | undefined;
     const indexedMax = row?.max;
@@ -189,7 +200,7 @@ export async function searchHistory(
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
   const { db, statements } = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, statements, context);
+  await indexNewEntries(harness, db, statements, context, args.conversationId);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet
