@@ -6,7 +6,7 @@ import type {
   EntryId
 } from '@earendil-works/pi-durable';
 import type { AgentRuntime } from './agent/harness';
-import { plainText } from '../transcript-projection.ts';
+import { titleText } from '../transcript-projection.ts';
 
 type ChatMessage = { role?: string; content?: unknown; timestamp?: number };
 
@@ -127,7 +127,7 @@ function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>)
   for (const entry of entries) {
     const message = entry.model?.[0];
     if (message?.role !== 'user') continue;
-    const text = plainText(message.content).replace(/\s+/g, ' ').trim();
+    const text = titleText(message.content).replace(/\s+/g, ' ').trim();
     if (text) return text.length > 80 ? `${text.slice(0, 77)}…` : text;
   }
   return undefined;

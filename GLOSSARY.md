@@ -2,7 +2,7 @@
 
 ## Transcript projection
 
-The canonical text of a message, derived from its content blocks in two named forms. **Plain text** is what the chat transcript displays and what conversation titles are derived from: text blocks only, joined with newlines and trimmed. **Indexed text** is what History search records: text and thinking blocks verbatim, tool calls and images represented as markers, with empty blocks dropped. String content passes through unchanged in both forms. Per-caller rules — which entries are skipped, tool-result prefixing, role and timestamp extraction, and title whitespace collapsing — stay with each caller.
+The canonical text of a message, derived from its content blocks in named forms. **Plain text** is what the chat transcript displays: text blocks only, joined with newlines and trimmed. **Title text** is the legacy selector conversation titles are derived from: any object block carrying a `text` property, joined with spaces. **Indexed text** is what History search records: text and thinking blocks verbatim, tool calls and images represented as markers, with empty blocks dropped. String content passes through unchanged in all forms. Per-caller rules — which entries are skipped, tool-result prefixing, role and timestamp extraction, and title whitespace collapsing — stay with each caller.
 
 ## History search
 

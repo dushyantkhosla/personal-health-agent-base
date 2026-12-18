@@ -1,13 +1,15 @@
 import type { ContentBlock } from './types.ts';
 
 /**
- * Single definition of what message content says as text.
+ * Shared definitions of what message content says as text.
  *
- * `plainText` is for the chat transcript and conversation titles: text blocks
- * only, newline-joined and trimmed at the edges.
+ * `plainText` is for the chat transcript: text blocks only, newline-joined
+ * and trimmed at the edges.
  * `indexedText` is for History search: text and thinking blocks verbatim,
  * tool calls and images as markers, empty results dropped.
- * String content passes through unchanged in both projections.
+ * `titleText` preserves the conversation-title selector: any object block
+ * carrying a `text` property regardless of type, space-joined.
+ * String content passes through unchanged in all three projections.
  */
 
 function objectBlocks(content: unknown): ContentBlock[] {
@@ -41,4 +43,17 @@ export function indexedText(content: unknown): string {
     })
     .filter(Boolean)
     .join('\n');
+}
+
+/** Legacy title selector: any object block with a `text` property, joined by spaces. */
+export function titleText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part: unknown) =>
+      part && typeof part === 'object' && 'text' in part
+        ? String((part as { text?: unknown }).text ?? '')
+        : ''
+    )
+    .join(' ');
 }

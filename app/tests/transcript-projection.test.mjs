@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { indexedText, plainText } from '../src/lib/transcript-projection.ts';
+import { indexedText, plainText, titleText } from '../src/lib/transcript-projection.ts';
 
 // Characterisation corpus pinning the pre-refactor message-text bytes:
 // plain text for the transcript/titles (former messages.ts + conversations.ts
@@ -109,4 +109,50 @@ test('only unknown blocks project to empty text', () => {
   const content = [{ type: 'audio', text: 'not rendered' }];
   assert.equal(plainText(content), '');
   assert.equal(indexedText(content), '');
+});
+
+// Title characterisation: titles keep the former messageText selector, which
+// accepted any object block carrying a `text` property regardless of `type`.
+
+test('title text passes string content through untrimmed and blanks non-array content', () => {
+  const content = '  keep leading and trailing\n';
+  assert.equal(titleText(content), content);
+  for (const other of [undefined, null, 42, true, { type: 'text', text: 'ignored' }]) {
+    assert.equal(titleText(other), '');
+  }
+});
+
+test('title text includes non-text-type blocks that carry a text property', () => {
+  const content = [
+    { type: 'text', text: '  First   block  ' },
+    { type: 'thinking', text: 'internal reasoning' },
+    { type: 'toolCall', text: 'visible tool text' },
+    { type: 'unknown', text: '' },
+    { type: 'text', text: 'second block' }
+  ];
+  assert.equal(
+    titleText(content),
+    '  First   block   internal reasoning visible tool text  second block'
+  );
+});
+
+test('title text ignores blocks without a text property but keeps join placeholders', () => {
+  assert.equal(
+    titleText([
+      { type: 'text', thinking: 'no text property' },
+      { type: 'thinking', thinking: 'hidden' },
+      { type: 'text', text: 'shown' }
+    ]),
+    '  shown'
+  );
+  assert.equal(
+    titleText([
+      null,
+      'stray',
+      { type: 'text', text: 42 },
+      { type: 'text', text: null },
+      { type: 'text', text: 'end' }
+    ]),
+    '  42  end'
+  );
 });
