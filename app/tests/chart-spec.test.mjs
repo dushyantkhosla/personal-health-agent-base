@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, copyFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createJiti } from 'jiti';
+import { chartSpecCorpus } from './chart-spec-corpus.mjs';
+
+const jiti = createJiti(import.meta.url, { moduleCache: false });
+const { validateVegaLiteShape: browserValidate } = await jiti.import('../src/lib/charts.ts');
+const { loadWorkspaceExtensions } = await jiti.import('../src/lib/server/agent/loader.ts');
+
+// Mirror the production layout: /workspace/extensions/health-charts.ts imports the
+// shared validator from /app/src/lib/chart-spec.ts (here <tmp>/app/src/lib).
+const testRoot = await mkdtemp(join(tmpdir(), 'chart-spec-shared-'));
+const workspaceDir = join(testRoot, 'workspace');
+await mkdir(join(workspaceDir, 'extensions'), { recursive: true });
+await mkdir(join(testRoot, 'app', 'src', 'lib'), { recursive: true });
+await copyFile(
+  fileURLToPath(new URL('../../workspace/extensions/health-charts.ts', import.meta.url)),
+  join(workspaceDir, 'extensions', 'health-charts.ts')
+);
+await copyFile(
+  fileURLToPath(new URL('../src/lib/chart-spec.ts', import.meta.url)),
+  join(testRoot, 'app', 'src', 'lib', 'chart-spec.ts')
+);
+process.env.WORKSPACE_DIR = workspaceDir;
+
+let publishTool;
+const load = await loadWorkspaceExtensions(
+  {
+    install(extension) {
+      if (extension.name === 'health-charts') {
+        publishTool = extension.tools?.find((tool) => tool.name === 'publish_chart');
+      }
+    }
+  },
+  workspaceDir
+);
+assert.deepEqual(load.errors, [], 'health-charts extension loads without errors');
+assert.ok(publishTool, 'publish_chart tool is registered');
+
+async function publishDecision(spec) {
+  try {
+    await publishTool.execute({ name: 'shared-corpus', spec });
+    return { accepted: true };
+  } catch (error) {
+    return { accepted: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+for (const specimen of chartSpecCorpus) {
+  test(`both chart validator sides ${specimen.expected} ${specimen.name}`, async () => {
+    const expected = specimen.expected === 'accept';
+    const browser = browserValidate(specimen.spec);
+    const server = await publishDecision(specimen.spec);
+    assert.equal(browser.valid, expected, `${specimen.name}: browser decision`);
+    assert.equal(server.accepted, expected, `${specimen.name}: server decision`);
+    assert.equal(server.accepted, browser.valid, `${specimen.name}: decisions match`);
+    if (!browser.valid) {
+      assert.equal(server.error, browser.error, `${specimen.name}: rejection message`);
+    }
+  });
+}

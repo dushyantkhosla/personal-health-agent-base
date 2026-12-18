@@ -23,7 +23,8 @@ Requirements: Docker with Compose v2. (No host Node.js needed for Docker use.)
 
 ```bash
 cp .env.example .env
-# Edit .env: set PWA_AUTH_TOKEN and the API key for your MODEL_PROVIDER/MODEL_ID
+# Edit .env: set a private PWA_AUTH_TOKEN (required; the server refuses to start
+# if it is missing or still the old public default) and the API key for your MODEL_PROVIDER/MODEL_ID
 docker compose up -d --build
 docker compose logs -f agent
 ```
@@ -63,7 +64,7 @@ docker compose logs -f agent
 ```bash
 cd app
 npm install
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=openai \
 MODEL_ID=gpt-4o-mini \
 OPENAI_API_KEY=sk-... \
@@ -82,7 +83,7 @@ production-style check:
 cd app
 npm run check
 npm run build
-PWA_AUTH_TOKEN=dev-token-change-me \
+PWA_AUTH_TOKEN=replace-me-with-a-private-token \
 MODEL_PROVIDER=opencode-go \
 MODEL_ID=deepseek-v4.1-flash \
 OPENCODE_API_KEY=... \
@@ -116,14 +117,14 @@ npm start
   1. Looks up an existing child with `scanConversations({ ownerTaskId: api.taskId })` and, if absent,
      creates exactly one with `tx.createConversation({ ownership: { kind: "task", taskId: api.taskId } })`
      and configures it in the same commit via `configure(tx, childId, { instructions, extensions: { remove: [...] }, maxTurns })`.
-     The `health-subagents` extension and the separate orchestrator-only `agent-soul` extension are
-     removed from every child so it cannot recursively invoke other health specialists and the
-     orchestrator soul is not injected into specialist turns; expert/coach also lose `CodingTools`,
-     `health-python`, `health-runner`, `codemode`, and `health-charts` and keep read-only core tools
-     plus `health-research`. The data-science child keeps `CodingTools`, gets the `run_python` Monty
-     sandbox, the `run_data_python` data-science runner, the `codemode` JS sandbox, and
-     `health-charts`, and
-     removes `health-research`.
+     The `health-subagents` extension and the separate orchestrator-only `agent-soul` and
+     `agent-orchestrator` extensions are removed from every child. This prevents recursive
+     specialisation and keeps the orchestrator soul, profile-memory writes (`remember`/`forget`),
+     and `reload_harness` physically unavailable to specialists. Expert/coach also lose
+     `CodingTools`, `health-python`, `health-runner`, `codemode`, and `health-charts` and keep
+     read-only core tools plus `health-research`. The data-science child keeps `CodingTools`, gets
+     the `run_python` Monty sandbox, the `run_data_python` data-science runner, the `codemode` JS
+     sandbox, and `health-charts`, and removes `health-research`.
   2. Submits the assignment with deterministic `requestId: health-subagent:${api.taskId}` and waits
      for settlement. Replays after a crash reuse the same child and submission, which is why the
      tool is marked `replay: "safe"`.
@@ -235,7 +236,7 @@ JSON/CSV outputs) before returning one synthesized answer with a safety disclaim
 # 1. Build/check and start the production server locally (or use docker compose)
 cd app && npm run check && npm run build
 cd ..
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 BASE=http://localhost:3001
 
 # 2. Authenticate by creating a conversation with the bearer token
@@ -308,7 +309,8 @@ SvelteKit adapter-node — one Node process :3000
    └─ Pi Durable Harness (sole owner of /data/agent.sqlite)
         ├─ CodingTools (read/write/edit/bash) via NodeExecutionEnv({ cwd: /workspace })
         ├─ agent-soul extension: soul section (orchestrator only; removed from specialist children)
-        ├─ agent-core extension: discovery + current_state + memory tools
+        ├─ agent-core extension: discovery + current_state + read-only memory/history/artifact tools
+        ├─ agent-orchestrator extension: remember/forget + reload_harness (removed from specialist children)
         ├─ health-subagents extension: 3 specialist tools -> task-owned child conversations
         ├─ health-research extension: allowlisted NHS/CDC/Wikipedia search + fetch
         ├─ health-python extension: Monty Python sandbox (DS child only)
@@ -339,8 +341,8 @@ process against the same `/data` volume. The BFF and Harness share one Node proc
 ### Lean Pi Durable glue layer
 
 - **`harness.ts`** opens `openNodeSqliteStorage("/data/agent.sqlite")`, registers `CodingTools` plus
-  the `agent-core` extension, loads workspace extensions, resumes interrupted work with
-  `harness.resume()`, and handles graceful shutdown. Tools execute through
+  the `agent-soul`, `agent-core`, and `agent-orchestrator` extensions, loads workspace extensions,
+  resumes interrupted work with `harness.resume()`, and handles graceful shutdown. Tools execute through
   `NodeExecutionEnv({ cwd: "/workspace" })` with `/workspace/bin` on `PATH`.
 - **`discovery.ts`** scans on every model turn (sections are re-rendered before each request):
   - `/workspace/soul.md` → `<soul>`
@@ -362,7 +364,8 @@ process against the same `/data` volume. The BFF and Harness share one Node proc
      constraints, routines, communication style) and call `remember` itself without the user asking;
      superseded facts are updated by reusing the item id (or `forget` + `remember`). It stores only
      durable profile facts, never transient symptoms, chat logs, tool outputs, speculation, secrets,
-     or sensitive identifiers. Specialists may read `current_state` but must not modify it.
+     or sensitive identifiers. Specialists can read `current_state` but lack `remember`/`forget`
+     because the orchestrator-only extension is removed from every child.
 - **`loader.ts`** imports `/workspace/extensions/*.ts|js` at startup and installs their default
   export(s) into the Pi Durable `ExtensionRegistry`.
 
@@ -418,7 +421,7 @@ blindly repeated.
 Example API usage:
 
 ```bash
-TOKEN=dev-token-change-me
+TOKEN=replace-me-with-your-pwa-auth-token
 curl -fsS http://localhost:3001/api/health
 
 CID=$(curl -fsS -X POST -H "Authorization: Bearer $TOKEN" \
@@ -450,9 +453,11 @@ curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: applicatio
   Artifacts drawer. They are not stored in SQLite.
 - **Soul/skills:** edits to `soul.md` (read-only mount) and `skills/*/SKILL.md` are picked up on the
   next model turn; no restart required for markdown/skills/scripts.
-- **Security:** keep the service on localhost or behind an authenticated TLS reverse proxy. Set
-  `COOKIE_SECURE=true` when serving over HTTPS. The agent shell runs inside the container as `agent`
-  with file tools rooted at `/workspace`; do not mount Docker sockets or host credentials.
+- **Network exposure:** the published host port binds to `127.0.0.1` by default. Setting
+  `HOST_BIND_IP=0.0.0.0` exposes the UI beyond this machine; only do that deliberately or put an
+  authenticated TLS reverse proxy in front. Set `COOKIE_SECURE=true` when serving over HTTPS. The
+  agent shell runs inside the container as `agent` with file tools rooted at `/workspace`; do not
+  mount Docker sockets or host credentials.
 - **Troubleshooting no model / 401 from provider:** check `docker compose logs agent`, confirm
   `MODEL_PROVIDER`/`MODEL_ID` exist in the pi-ai catalog and the matching API key is set in `.env`.
   If no model is configured, runs end with `runFailure.reason = no_model` and the UI shows it.

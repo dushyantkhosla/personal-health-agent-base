@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { Context } from '@earendil-works/chord/context';
 import {
   defineDoc,
@@ -104,8 +105,18 @@ function entryDocument(entry: EntryRecord): { text: string; role: string; timest
 
 async function latestConversationEntries(
   harness: Harness,
-  context: Context
+  context: Context,
+  conversationId?: ConversationRecord['id']
 ): Promise<Array<{ id: ConversationRecord['id']; latest: EntryId | undefined }>> {
+  if (conversationId !== undefined) {
+    // Scoped searches only inspect the requested conversation; never scan unrelated transcripts.
+    return harness.commit(async (tx) => {
+      const id = conversationId;
+      if (!(await tx.conversation(id))) return [];
+      const latest = await tx.latestEntryId(id);
+      return latest === undefined ? [] : [{ id, latest }];
+    }, context);
+  }
   // The Session caches each conversation's newest visible entry ID and updates it on every commit,
   // so unchanged conversations cost no history reads here.
   return harness.commit(async (tx) => {
@@ -128,9 +139,10 @@ async function indexNewEntries(
   harness: Harness,
   db: DatabaseSync,
   statements: HistoryStatements,
-  context: Context
+  context: Context,
+  conversationId?: ConversationRecord['id']
 ): Promise<void> {
-  for (const { id, latest } of await latestConversationEntries(harness, context)) {
+  for (const { id, latest } of await latestConversationEntries(harness, context, conversationId)) {
     if (latest === undefined) continue;
     const row = statements.selectMax.get(id) as { max: number | null } | undefined;
     const indexedMax = row?.max;
@@ -161,6 +173,8 @@ async function indexNewEntries(
           throw error;
         }
       }
+      // Yield to the event loop between pages so initial indexing cannot stall the server.
+      await yieldToEventLoop();
       if (!page.next) break;
       cursor = page.next;
     }
@@ -176,7 +190,7 @@ function ftsQuery(query: string): string {
 export async function searchHistory(
   harness: Harness,
   dataDir: string,
-  args: { query: string; conversationId?: number; since?: string; limit?: number },
+  args: { query: string; conversationId?: ConversationRecord['id']; since?: string; limit?: number },
   context: Context
 ): Promise<string> {
   const match = ftsQuery(args.query);
@@ -189,7 +203,7 @@ export async function searchHistory(
   }
   const limit = Math.min(Math.max(Math.trunc(args.limit ?? 10), 1), 50);
   const { db, statements } = getHistoryDb(dataDir);
-  await indexNewEntries(harness, db, statements, context);
+  await indexNewEntries(harness, db, statements, context, args.conversationId);
 
   let sql = `SELECT conversation_id, entry_id, role, timestamp,
       snippet(history_fts, 0, '[', ']', '…', 12) AS snippet
@@ -215,9 +229,14 @@ export async function searchHistory(
   ).join('\n');
 }
 
-/* Tools: remember/forget are side-effecting (default unsafe replay); search_history is read-only. */
-
-export function createMemoryTools(getHarness: () => Harness | undefined, dataDir: string): ToolRegistration[] {
+/**
+ * Tools split by capability: remember/forget write profile memory and belong to
+ * the orchestrator-only extension; search_history is read-only and stays in core.
+ */
+export function createMemoryTools(
+  getHarness: () => Harness | undefined,
+  dataDir: string
+): { write: ToolRegistration[]; read: ToolRegistration[] } {
   const remember = defineTool({
     name: 'remember',
     description:
@@ -291,9 +310,17 @@ export function createMemoryTools(getHarness: () => Harness | undefined, dataDir
     execute: async (args, _api, context) => {
       const harness = getHarness();
       if (!harness) throw new Error('Agent harness is not ready yet.');
-      return { output: [{ type: 'text', text: await searchHistory(harness, dataDir, args, context) }] };
+      const conversationId = args.conversationId as ConversationRecord['id'] | undefined;
+      return {
+        output: [
+          {
+            type: 'text',
+            text: await searchHistory(harness, dataDir, { ...args, conversationId }, context)
+          }
+        ]
+      };
     }
   });
 
-  return [remember, forget, search_history];
+  return { write: [remember, forget], read: [search_history] };
 }

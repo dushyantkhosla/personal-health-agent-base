@@ -89,43 +89,54 @@ const run_data_python = defineTool({
 
     const controller = new AbortController();
     const clientTimeout = setTimeout(() => controller.abort(), (timeoutSecs + 10) * 1000);
-    let response: Response;
-    try {
-      response = await fetch(`${RUNNER_URL}/run`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-runner-token': RUNNER_TOKEN
-        },
-        body: JSON.stringify({ code, timeout_secs: timeoutSecs }),
-        signal: controller.signal
-      });
-    } catch (error) {
-      clearTimeout(clientTimeout);
-      const message = error instanceof Error ? error.message : String(error);
-      const reason =
-        error instanceof Error && error.name === 'AbortError'
-          ? `request timed out after ${timeoutSecs + 10}s`
-          : message;
-      return errorResult(`Data-science runner request failed: ${reason}`, {
+    const timedOutResult = () =>
+      errorResult(`Data-science runner request failed: request timed out after ${timeoutSecs + 10}s`, {
         error: 'runner_unreachable',
         runner_url: RUNNER_URL
       });
-    } finally {
-      clearTimeout(clientTimeout);
-    }
+    const isAbort = (error: unknown) =>
+      controller.signal.aborted || (error instanceof Error && error.name === 'AbortError');
 
     let payload: RunnerResponse;
     try {
-      const text = await response.text();
+      let response: Response;
       try {
-        payload = JSON.parse(text) as RunnerResponse;
-      } catch {
-        return errorResult(
-          `Data-science runner returned non-JSON response (HTTP ${response.status}): ${truncate(text, 2000).text}`,
-          { error: 'runner_bad_response', status: response.status }
-        );
+        response = await fetch(`${RUNNER_URL}/run`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-runner-token': RUNNER_TOKEN
+          },
+          body: JSON.stringify({ code, timeout_secs: timeoutSecs }),
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (isAbort(error)) return timedOutResult();
+        const message = error instanceof Error ? error.message : String(error);
+        return errorResult(`Data-science runner request failed: ${message}`, {
+          error: 'runner_unreachable',
+          runner_url: RUNNER_URL
+        });
       }
+
+      try {
+        const text = await response.text();
+        try {
+          payload = JSON.parse(text) as RunnerResponse;
+        } catch {
+          return errorResult(
+            `Data-science runner returned non-JSON response (HTTP ${response.status}): ${truncate(text, 2000).text}`,
+            { error: 'runner_bad_response', status: response.status }
+          );
+        }
+      } catch (error) {
+        if (isAbort(error)) return timedOutResult();
+        const message = error instanceof Error ? error.message : String(error);
+        return errorResult(`Failed to read data-science runner response: ${message}`, {
+          error: 'runner_read_error'
+        });
+      }
+
       if (!response.ok) {
         const message =
           typeof payload.error === 'string' && payload.error
@@ -136,11 +147,8 @@ const run_data_python = defineTool({
           status: response.status
         });
       }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return errorResult(`Failed to read data-science runner response: ${message}`, {
-        error: 'runner_read_error'
-      });
+    } finally {
+      clearTimeout(clientTimeout);
     }
 
     const ok = payload.ok === true;
