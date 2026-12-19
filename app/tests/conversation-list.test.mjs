@@ -204,6 +204,45 @@ test('listing keeps titles, timestamps, ordering and hides task-owned children',
   }
 });
 
+test('titles collapse whitespace across text blocks and ignore non-text blocks', async () => {
+  const titled = await createAgentConversation(runtime);
+  await appendUserMessage(
+    titled.id,
+    [
+      { type: 'text', text: '  First   block  ' },
+      { type: 'thinking', thinking: 'internal reasoning' },
+      { type: 'text', text: 'second block' }
+    ],
+    40_000
+  );
+
+  const summaries = await listConversations(runtime);
+  assert.equal(
+    summaries.find((summary) => summary.id === titled.id)?.title,
+    'First block second block'
+  );
+});
+
+test('titles keep the former any-text-property selector for non-text blocks', async () => {
+  const titled = await createAgentConversation(runtime);
+  await appendUserMessage(
+    titled.id,
+    [
+      { type: 'text', text: '  Visible   title  ' },
+      { type: 'thinking', text: 'block carrying text' },
+      { type: 'thinking', thinking: 'ignored block without text' },
+      { type: 'text', text: 'tail' }
+    ],
+    45_000
+  );
+
+  const summaries = await listConversations(runtime);
+  assert.equal(
+    summaries.find((summary) => summary.id === titled.id)?.title,
+    'Visible title block carrying text tail'
+  );
+});
+
 test('a new message updates the cached title and timestamp on the next listing', async () => {
   const updated = await createAgentConversation(runtime);
   const unchanged = await createAgentConversation(runtime);

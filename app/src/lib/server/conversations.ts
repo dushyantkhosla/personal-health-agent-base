@@ -6,6 +6,7 @@ import type {
   EntryId
 } from '@earendil-works/pi-durable';
 import type { AgentRuntime } from './agent/harness';
+import { titleText } from '../transcript-projection.ts';
 
 type ChatMessage = { role?: string; content?: unknown; timestamp?: number };
 
@@ -126,7 +127,7 @@ function deriveTitle(entries: ReadonlyArray<{ model?: readonly ChatMessage[] }>)
   for (const entry of entries) {
     const message = entry.model?.[0];
     if (message?.role !== 'user') continue;
-    const text = messageText(message).replace(/\s+/g, ' ').trim();
+    const text = titleText(message.content).replace(/\s+/g, ' ').trim();
     if (text) return text.length > 80 ? `${text.slice(0, 77)}…` : text;
   }
   return undefined;
@@ -146,14 +147,4 @@ export async function forkAgentConversation(
   }
   if (forkAt === undefined) throw new Error('Cannot fork an empty conversation');
   return conversation.fork(forkAt, { ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
-}
-
-function messageText(message: ChatMessage): string {
-  if (typeof message.content === 'string') return message.content;
-  if (!Array.isArray(message.content)) return '';
-  return message.content
-    .map((part: unknown) =>
-      part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''
-    )
-    .join(' ');
 }
